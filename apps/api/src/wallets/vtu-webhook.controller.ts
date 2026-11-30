@@ -1,0 +1,148 @@
+import {
+  BadRequestException,
+  Controller,
+  Headers,
+  HttpCode,
+  InternalServerErrorException,
+  Logger,
+  Post,
+  RawBodyRequest,
+  Req,
+  UnauthorizedException,
+} from '@nestjs/common';
+import { createHmac, timingSafeEqual } from 'crypto';
+import { Request } from 'express';
+import { Prisma } from '@prisma/client';
+import { PrismaService } from '../common/prisma.service';
+import { WalletsService } from './wallets.service';
+
+@Controller('vtu')
+export class VtuWebhookController {
+  private readonly logger = new Logger(VtuWebhookController.name);
+
+  constructor(
+    private readonly prisma: PrismaService,
+    private readonly walletsService: WalletsService,
+  ) {}
+
+  @Post('webhook')
+  @HttpCode(200)
+  async receiveWebhook(
+    @Req() request: RawBodyRequest<Request>,
+    @Headers('x-vtu-signature-256') signature: string,
+  ) {
+    const secret = process.env.VTU_WEBHOOK_SECRET;
+
+    if (!secret) {
+      this.logger.error('VTU webhook secret is not configured.');
+      throw new InternalServerErrorException(
+        'Webhook configuration is incomplete.',
+      );
+    }
+
+    if (!request.rawBody || !signature) {
+      throw new UnauthorizedException('Webhook signature is missing.');
+    }
+
+    const expected = createHmac('sha256', secret)
+      .update(request.rawBody)
+      .digest();
+
+    const receivedHex = signature.replace(/^sha256=/i, '');
+
+    if (!/^[a-f0-9]{64}$/i.test(receivedHex)) {
+      throw new UnauthorizedException('Invalid webhook signature.');
+    }
+
+    const received = Buffer.from(receivedHex, 'hex');
+
+    if (
+      received.length !== expected.length ||
+      !timingSafeEqual(received, expected)
+    ) {
+      throw new UnauthorizedException('Webhook signature verification failed.');
+    }
+
+    let event: any;
+
+    try {
+      event = JSON.parse(request.rawBody.toString('utf8'));
+    } catch {
+      throw new BadRequestException('Invalid webhook JSON.');
+    }
+
+    if (
+      !event ||
+      typeof event.id !== 'string' ||
+      typeof event.event !== 'string'
+    ) {
+      throw new BadRequestException('Invalid webhook event structure.');
+    }
+
+    const eventId = event.id;
+    const eventType = event.event;
+
+    let storedEvent;
+
+    try {
+      storedEvent = await this.prisma.paymentWebhookEvent.create({
+        data: {
+          provider: 'VTUNG',
+          eventId,
+          eventType,
+          payload: event as Prisma.InputJsonValue,
+        },
+      });
+    } catch (error: any) {
+      if (error?.code !== 'P2002') {
+        throw error;
+      }
+
+      storedEvent = await this.prisma.paymentWebhookEvent.findUnique({
+        where: {
+          provider_eventId: {
+            provider: 'VTUNG',
+            eventId,
+          },
+        },
+      });
+
+      if (!storedEvent) {
+        throw error;
+      }
+
+      if (storedEvent.processedAt) {
+        return { received: true, duplicate: true };
+      }
+    }
+
+    try {
+      if (eventType !== 'ping') {
+        await this.walletsService.processVtuWebhookEvent(event);
+      }
+
+      await this.prisma.paymentWebhookEvent.update({
+        where: { id: storedEvent.id },
+        data: {
+          processedAt: new Date(),
+          processingError: null,
+        },
+      });
+
+      return { received: true, processed: true };
+    } catch (error: any) {
+      await this.prisma.paymentWebhookEvent.update({
+        where: { id: storedEvent.id },
+        data: {
+          processingError: String(error?.message || 'Webhook processing failed').slice(0, 1000),
+        },
+      });
+
+      this.logger.error(
+        `VTU webhook ${eventId} failed: ${error?.message || 'Unknown error'}`,
+      );
+
+      throw error;
+    }
+  }
+}
