@@ -126,7 +126,12 @@ export default function PurchaseClient({ mode }: { mode: 'airtime' | 'data' }) {
     const payload = mode === 'airtime' ? { network, phone, amountNaira: Number(amount) } : { network, phone, planCode };
     const fingerprint = JSON.stringify(payload);
     if (!keyRef.current || keyRef.current.fingerprint !== fingerprint) {
-      keyRef.current = { key: crypto.randomUUID(), fingerprint };
+      const key =
+          typeof globalThis.crypto?.randomUUID === 'function'
+            ? globalThis.crypto.randomUUID()
+            : `${Date.now()}-${Math.random().toString(36).slice(2)}-${Math.random().toString(36).slice(2)}`;
+            
+        keyRef.current = { key, fingerprint };
     }
 
     try {
