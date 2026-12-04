@@ -4,17 +4,26 @@ import { useCallback, useEffect, useRef, useState } from 'react';
 import Link from 'next/link';
 import { useRouter } from 'next/navigation';
 import VendorShell from './vendor-shell';
-import { NETWORKS, PHONE_PATTERN, Purchase, describeStatus, naira, readError } from './vtu-utils';
+import Icon from './icons';
+import { NETWORKS, PHONE_PATTERN, Purchase, describeStatus, naira, readError, refreshBalance } from './vtu-utils';
 
 type Plan = { code: string; name: string; priceNaira: number; validity?: string };
 type Step = 'form' | 'review' | 'result';
+
+const AMOUNTS = [100, 200, 500, 1000, 2000, 5000];
+const BRAND: Record<string, { short: string; color: string }> = {
+  MTN: { short: 'MTN', color: '#e6a800' },
+  GLO: { short: 'GLO', color: '#2e9e44' },
+  AIRTEL: { short: 'AIR', color: '#dc1f2e' },
+  T2MOBILE: { short: 'T2', color: '#0b6b3a' },
+};
 
 export default function PurchaseClient({ mode }: { mode: 'airtime' | 'data' }) {
   const router = useRouter();
   const [network, setNetwork] = useState('MTN');
   const [phone, setPhone] = useState('');
   const [amount, setAmount] = useState('');
-  const [plans, setPlans] = useState<Plan[]>([]);
+  const [plans, setPlans] = useState<Plan[] | null>(null);
   const [planCode, setPlanCode] = useState('');
   const [plansError, setPlansError] = useState('');
   const [step, setStep] = useState<Step>('form');
@@ -27,8 +36,9 @@ export default function PurchaseClient({ mode }: { mode: 'airtime' | 'data' }) {
   // so a retry after a network error can never create a second purchase.
   const keyRef = useRef<{ key: string; fingerprint: string } | null>(null);
 
-  const plan = plans.find((p) => p.code === planCode);
+  const plan = plans?.find((p) => p.code === planCode);
   const price = mode === 'airtime' ? Number(amount) : plan?.priceNaira ?? 0;
+  const networkLabel = NETWORKS.find((n) => n.value === network)?.label ?? network;
 
   const loadBalance = useCallback(async () => {
     try {
@@ -47,7 +57,7 @@ export default function PurchaseClient({ mode }: { mode: 'airtime' | 'data' }) {
   useEffect(() => {
     if (mode !== 'data') return;
     let cancelled = false;
-    setPlans([]);
+    setPlans(null);
     setPlanCode('');
     setPlansError('');
     fetch(`/api/vtu/catalog/data-plans?network=${network}`, { cache: 'no-store' })
@@ -57,7 +67,12 @@ export default function PurchaseClient({ mode }: { mode: 'airtime' | 'data' }) {
         const data = await r.json();
         if (!cancelled) setPlans(data);
       })
-      .catch((e) => !cancelled && setPlansError(e.message));
+      .catch((e) => {
+        if (!cancelled) {
+          setPlans([]);
+          setPlansError(e.message);
+        }
+      });
     return () => {
       cancelled = true;
     };
@@ -74,7 +89,10 @@ export default function PurchaseClient({ mode }: { mode: 'airtime' | 'data' }) {
         if (r.ok) {
           const next: Purchase = await r.json();
           setResult(next);
-          if (next.final) loadBalance();
+          if (next.final) {
+            loadBalance();
+            refreshBalance();
+          }
         }
       } catch {
         /* keep trying */
@@ -125,6 +143,7 @@ export default function PurchaseClient({ mode }: { mode: 'airtime' | 'data' }) {
         setStep('result');
         keyRef.current = null; // finished: the next purchase gets a new key
         loadBalance();
+        refreshBalance();
         return;
       }
 
@@ -161,90 +180,101 @@ export default function PurchaseClient({ mode }: { mode: 'airtime' | 'data' }) {
 
   return (
     <VendorShell title={title}>
-      <section className="vtu-card">
-        <p className="vtu-balance">
-          Wallet balance: <strong>{balance === null ? '…' : naira(balance)}</strong>
-        </p>
-
+      <div className="xv-narrow">
         {step === 'form' && (
-          <div className="vtu-form">
-            <label className="vtu-field">
-              <span>Network</span>
-              <select value={network} onChange={(e) => setNetwork(e.target.value)}>
-                {NETWORKS.map((n) => (
-                  <option key={n.value} value={n.value}>{n.label}</option>
-                ))}
-              </select>
-            </label>
+          <section className="xv-panel pad">
+            <span className="xv-field-label">Network</span>
+            <div className="xv-nets">
+              {NETWORKS.map((n) => (
+                <button key={n.value} type="button" className={`xv-net ${network === n.value ? 'on' : ''}`} onClick={() => setNetwork(n.value)}>
+                  <span className="dot" style={{ background: BRAND[n.value].color }}>{BRAND[n.value].short}</span>
+                  {n.value === 'T2MOBILE' ? 'T2mobile' : n.label}
+                </button>
+              ))}
+            </div>
 
-            <label className="vtu-field">
-              <span>Phone number</span>
-              <input inputMode="numeric" maxLength={11} placeholder="08012345678" value={phone}
-                onChange={(e) => setPhone(e.target.value.replace(/\D/g, ''))} />
-            </label>
+            <label className="xv-field-label" htmlFor="phone">Phone number</label>
+            <input id="phone" className="xv-input" inputMode="numeric" maxLength={11} placeholder="08012345678" autoComplete="tel" value={phone}
+              onChange={(e) => { setError(''); setPhone(e.target.value.replace(/\D/g, '')); }} />
 
             {mode === 'airtime' ? (
-              <label className="vtu-field">
-                <span>Amount (₦)</span>
-                <input inputMode="numeric" placeholder="100" value={amount}
-                  onChange={(e) => setAmount(e.target.value.replace(/\D/g, ''))} />
-              </label>
-            ) : (
-              <label className="vtu-field">
-                <span>Data plan</span>
-                <select value={planCode} onChange={(e) => setPlanCode(e.target.value)} disabled={!plans.length}>
-                  <option value="">{plansError ? 'Plans unavailable' : plans.length ? 'Select a plan' : 'Loading plans…'}</option>
-                  {plans.map((p) => (
-                    <option key={p.code} value={p.code}>{p.name} — {naira(p.priceNaira)}</option>
+              <>
+                <label className="xv-field-label" htmlFor="amount">Amount</label>
+                <div className="xv-amount">
+                  <b>₦</b>
+                  <input id="amount" inputMode="numeric" placeholder="0" value={amount}
+                    onChange={(e) => { setError(''); setAmount(e.target.value.replace(/\D/g, '').slice(0, 6)); }} />
+                </div>
+                <div className="xv-chips">
+                  {AMOUNTS.map((a) => (
+                    <button key={a} type="button" className={`xv-chip ${Number(amount) === a ? 'on' : ''}`} onClick={() => { setError(''); setAmount(String(a)); }}>
+                      ₦{a.toLocaleString('en-NG')}
+                    </button>
                   ))}
-                </select>
-              </label>
+                </div>
+              </>
+            ) : (
+              <>
+                <span className="xv-field-label">Data plan</span>
+                <div className="xv-plans">
+                  {plans === null && [0, 1, 2].map((i) => <span key={i} className="xv-skel" style={{ height: 64 }} />)}
+                  {plans && plans.length === 0 && <div className="xv-empty">{plansError || 'No plans available right now.'}</div>}
+                  {plans?.map((p) => (
+                    <button key={p.code} type="button" className={`xv-plan ${planCode === p.code ? 'on' : ''}`} onClick={() => { setError(''); setPlanCode(p.code); }}>
+                      <span className="radio" />
+                      <span><strong>{p.name}</strong>{p.validity && <span className="sub">{p.validity}</span>}</span>
+                      <span className="price">{naira(p.priceNaira).replace('.00', '')}</span>
+                    </button>
+                  ))}
+                </div>
+              </>
             )}
 
-            {plansError && <div className="vtu-alert failed">{plansError}</div>}
-            {error && <div className="vtu-alert failed">{error}</div>}
-            <button className="vendor-primary-button" onClick={review}>Review purchase</button>
-          </div>
+            {balance !== null && <p className="xv-note" style={{ justifyContent: 'flex-start' }}>Wallet balance: <b>&nbsp;{naira(balance)}</b></p>}
+            {error && <div className="xv-alert failed">{error}</div>}
+            <button className="xv-btn primary block" style={{ marginTop: 6 }} onClick={review}>Review purchase</button>
+          </section>
         )}
 
         {step === 'review' && (
-          <div className="vtu-form">
-            <h2>Confirm your purchase</h2>
-            <dl className="vtu-summary">
+          <section className="xv-panel pad">
+            <h2 style={{ margin: '0 0 14px', fontSize: 20 }}>Confirm your purchase</h2>
+            <dl className="xv-summary">
               <div><dt>Service</dt><dd>{mode === 'airtime' ? 'Airtime' : plan?.name}</dd></div>
-              <div><dt>Network</dt><dd>{NETWORKS.find((n) => n.value === network)?.label}</dd></div>
+              <div><dt>Network</dt><dd>{networkLabel}</dd></div>
               <div><dt>Phone</dt><dd>{phone}</dd></div>
               <div><dt>Amount</dt><dd>{naira(price)}</dd></div>
             </dl>
-            {error && <div className="vtu-alert failed">{error}</div>}
-            <div className="vtu-actions">
-              <button className="vendor-secondary-button" onClick={() => { setError(''); setStep('form'); }} disabled={submitting}>Back</button>
-              <button className="vendor-primary-button" onClick={confirm} disabled={submitting}>
-                {submitting ? 'Processing…' : `Confirm and pay ${naira(price)}`}
+            {error && <div className="xv-alert failed">{error}</div>}
+            <div className="xv-btnrow">
+              <button className="xv-btn soft" onClick={() => { setError(''); setStep('form'); }} disabled={submitting}>Back</button>
+              <button className="xv-btn primary" onClick={confirm} disabled={submitting} style={{ flex: 2 }}>
+                {submitting ? 'Processing…' : `Pay ${naira(price).replace('.00', '')}`}
               </button>
             </div>
-          </div>
+          </section>
         )}
 
         {step === 'result' && result && tone && (
-          <div className="vtu-form">
-            <div className={`vtu-alert ${tone.tone}`}>
-              <strong>{tone.title}</strong>
-              <p>{tone.text}</p>
+          <section className="xv-panel pad xv-center">
+            <div className={`xv-bigicon ${tone.tone}`}>
+              <Icon name={tone.tone === 'success' ? 'check' : tone.tone === 'failed' ? 'cross' : 'clock'} size={36} />
             </div>
-            <dl className="vtu-summary">
-              <div><dt>Reference</dt><dd>{result.reference}</dd></div>
+            <h2>{tone.title}</h2>
+            <p>{tone.text}</p>
+            <dl className="xv-summary" style={{ textAlign: 'left' }}>
               <div><dt>Phone</dt><dd>{result.recipient}</dd></div>
               <div><dt>Amount</dt><dd>{naira(result.amountNaira)}</dd></div>
               <div><dt>Status</dt><dd>{result.status.replace(/_/g, ' ')}</dd></div>
+              <div><dt>Reference</dt><dd style={{ fontSize: 12 }}>{result.reference}</dd></div>
             </dl>
-            <div className="vtu-actions">
-              <Link href="/vendor/transactions" className="vendor-secondary-button">View transactions</Link>
-              <button className="vendor-primary-button" onClick={reset}>New purchase</button>
+            <div className="xv-btnrow">
+              <Link href="/vendor/transactions" className="xv-btn soft">History</Link>
+              <button className="xv-btn primary" onClick={reset}>New purchase</button>
             </div>
-          </div>
+          </section>
         )}
-      </section>
+      </div>
     </VendorShell>
   );
 }

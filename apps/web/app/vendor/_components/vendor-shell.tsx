@@ -1,5 +1,8 @@
 'use client';
 
+import '@fontsource/lato/400.css';
+import '@fontsource/lato/700.css';
+import '@fontsource/lato/900.css';
 import './vendor-ui.css';
 import { ReactNode, useCallback, useEffect, useState } from 'react';
 import Link from 'next/link';

@@ -1,9 +1,11 @@
 'use client';
 
-import { useCallback, useEffect, useState } from 'react';
+import { useCallback, useEffect, useRef, useState } from 'react';
+import Link from 'next/link';
 import { useRouter } from 'next/navigation';
 import VendorShell from './vendor-shell';
-import { naira, readError } from './vtu-utils';
+import Icon from './icons';
+import { naira, readError, timeAgo } from './vtu-utils';
 
 type Entry = {
   id: string;
@@ -17,62 +19,81 @@ type History = { data: Entry[]; pagination: { page: number; totalPages: number; 
 type SortBy = 'date' | 'amount' | 'type';
 type Order = 'asc' | 'desc';
 
+const DIRECTIONS = [
+  { value: '', label: 'All' },
+  { value: 'CREDIT', label: 'Money in' },
+  { value: 'DEBIT', label: 'Money out' },
+];
+
 export default function WalletClient() {
   const router = useRouter();
   const [balance, setBalance] = useState<number | null>(null);
-  const [history, setHistory] = useState<History | null>(null);
+  const [items, setItems] = useState<Entry[]>([]);
   const [page, setPage] = useState(1);
+  const [totalPages, setTotalPages] = useState(1);
+  const [total, setTotal] = useState(0);
+  const [loading, setLoading] = useState(true);
   const [direction, setDirection] = useState('');
   const [product, setProduct] = useState('');
   const [sortBy, setSortBy] = useState<SortBy>('date');
   const [order, setOrder] = useState<Order>('desc');
+  const [showFilters, setShowFilters] = useState(false);
   const [error, setError] = useState('');
+  const latest = useRef(0);
 
-  const load = useCallback(async () => {
-    setError('');
-    try {
-      const q = new URLSearchParams({
-        page: String(page),
-        limit: '20',
-        sortBy,
-        order,
-        ...(direction ? { direction } : {}),
-        ...(product ? { serviceType: product } : {}),
-      });
-      const [b, h] = await Promise.all([
-        fetch('/api/vtu/wallets/me', { cache: 'no-store' }),
-        fetch(`/api/vtu/wallets/history?${q}`, { cache: 'no-store' }),
-      ]);
-      if (b.status === 401 || h.status === 401) return router.replace('/vendor/login');
-      if (!b.ok) throw new Error(await readError(b));
-      if (!h.ok) throw new Error(await readError(h));
-      setBalance((await b.json()).availableBalance ?? 0);
-      setHistory(await h.json());
-    } catch (e) {
-      setError(e instanceof Error ? e.message : 'Unable to load your wallet.');
-    }
-  }, [page, direction, product, sortBy, order, router]);
+  const loadBalance = useCallback(() => {
+    fetch('/api/vtu/wallets/me', { cache: 'no-store' })
+      .then((r) => {
+        if (r.status === 401) router.replace('/vendor/login');
+        return r.ok ? r.json() : null;
+      })
+      .then((w) => w && setBalance(w.availableBalance ?? 0))
+      .catch(() => undefined);
+  }, [router]);
+
+  const fetchPage = useCallback(
+    async (p: number, replace: boolean) => {
+      const id = ++latest.current;
+      setLoading(true);
+      setError('');
+      try {
+        const q = new URLSearchParams({
+          page: String(p),
+          limit: '15',
+          sortBy,
+          order,
+          ...(direction ? { direction } : {}),
+          ...(product ? { serviceType: product } : {}),
+        });
+        const r = await fetch(`/api/vtu/wallets/history?${q}`, { cache: 'no-store' });
+        if (r.status === 401) return router.replace('/vendor/login');
+        if (!r.ok) throw new Error(await readError(r));
+        const data: History = await r.json();
+        if (id !== latest.current) return;
+        setItems((prev) => (replace ? data.data : [...prev, ...data.data]));
+        setPage(data.pagination.page);
+        setTotalPages(data.pagination.totalPages);
+        setTotal(data.pagination.total);
+      } catch (e) {
+        if (id === latest.current) setError(e instanceof Error ? e.message : 'Unable to load your wallet.');
+      } finally {
+        if (id === latest.current) setLoading(false);
+      }
+    },
+    [direction, product, sortBy, order, router],
+  );
 
   useEffect(() => {
-    load();
-  }, [load]);
+    loadBalance();
+  }, [loadBalance]);
 
-  // Clicking a column header sorts by it; clicking it again flips the direction.
-  function sortColumn(column: SortBy) {
-    setPage(1);
-    if (column === sortBy) {
-      setOrder(order === 'asc' ? 'desc' : 'asc');
-    } else {
-      setSortBy(column);
-      setOrder('desc');
-    }
-  }
+  useEffect(() => {
+    fetchPage(1, true);
+  }, [fetchPage]);
 
-  const arrow = (column: SortBy) => (sortBy === column ? (order === 'asc' ? ' ▲' : ' ▼') : '');
-  const filtered = direction !== '' || product !== '';
+  const customised = product !== '' || sortBy !== 'date' || order !== 'desc';
 
-  function clearAll() {
-    setPage(1);
+  function resetAll() {
     setDirection('');
     setProduct('');
     setSortBy('date');
@@ -81,103 +102,97 @@ export default function WalletClient() {
 
   return (
     <VendorShell title="My Wallet">
-      <div className="vtu-stat-grid">
-        <div className="vtu-stat wallet">
-          <span>Available balance</span>
-          <strong>{balance === null ? '…' : naira(balance)}</strong>
+      <section className="xv-hero compact">
+        <small>Available balance</small>
+        <div className="amt">{balance === null ? <span className="xv-skel" style={{ height: 34, width: 170, opacity: 0.35 }} /> : naira(balance)}</div>
+        <div className="xv-hero-actions">
+          <Link href="/vendor/fund" className="xv-btn white"><Icon name="fund" size={19} /> Fund wallet</Link>
         </div>
+      </section>
+
+      <div className="xv-section"><h2>Activity</h2>
+        <button className="xv-linkbtn" onClick={() => setShowFilters((v) => !v)}>
+          {showFilters ? 'Hide filters' : customised ? 'Filters & sort •' : 'Filters & sort'}
+        </button>
       </div>
 
-      {error && <div className="vtu-alert failed">{error}</div>}
-
-      <div className="vtu-section-head">
-        <h2>Wallet activity</h2>
-        <button className="vendor-secondary-button" onClick={load}>Refresh</button>
+      <div className="xv-seg" role="tablist" aria-label="Type">
+        {DIRECTIONS.map((d) => (
+          <button key={d.value} className={direction === d.value ? 'on' : ''} onClick={() => setDirection(d.value)}>{d.label}</button>
+        ))}
       </div>
 
-      <section className="vtu-card vtu-wide">
-        <div className="vtu-filters">
-          <label>
-            <span>Type</span>
-            <select value={direction} onChange={(e) => { setPage(1); setDirection(e.target.value); }}>
-              <option value="">Money in &amp; out</option>
-              <option value="CREDIT">Money in</option>
-              <option value="DEBIT">Money out</option>
-            </select>
-          </label>
-          <label>
-            <span>Product</span>
-            <select value={product} onChange={(e) => { setPage(1); setProduct(e.target.value); }}>
+      {showFilters && (
+        <div className="xv-filterbox" style={{ marginTop: 12 }}>
+          <label><span>Product</span>
+            <select className="xv-select" value={product} onChange={(e) => setProduct(e.target.value)}>
               <option value="">All products</option>
               <option value="airtime">Airtime</option>
               <option value="data">Data</option>
             </select>
           </label>
-          <label>
-            <span>Sort by</span>
-            <select value={sortBy} onChange={(e) => { setPage(1); setSortBy(e.target.value as SortBy); }}>
+          <label><span>Sort by</span>
+            <select className="xv-select" value={sortBy} onChange={(e) => setSortBy(e.target.value as SortBy)}>
               <option value="date">Date</option>
               <option value="amount">Amount</option>
               <option value="type">Type (in / out)</option>
             </select>
           </label>
-          <label>
-            <span>Order</span>
-            <select value={order} onChange={(e) => { setPage(1); setOrder(e.target.value as Order); }}>
+          <label><span>Order</span>
+            <select className="xv-select" value={order} onChange={(e) => setOrder(e.target.value as Order)}>
               <option value="desc">Descending</option>
               <option value="asc">Ascending</option>
             </select>
           </label>
-          <div className="vtu-filter-actions">
-            {(filtered || sortBy !== 'date' || order !== 'desc') && (
-              <button className="vendor-text-button" onClick={clearAll}>Reset</button>
-            )}
+          <div style={{ display: 'flex', alignItems: 'flex-end' }}>
+            <button className="xv-btn soft block" style={{ minHeight: 44 }} onClick={resetAll}>Reset</button>
           </div>
         </div>
+      )}
 
-        {history && history.data.length === 0 && <p>No wallet activity matches these filters.</p>}
-        {history && history.data.length > 0 && (
-          <div className="vendor-table-wrapper">
-            <table className="vendor-table vtu-table-full">
-              <thead>
-                <tr>
-                  <th>Description</th>
-                  <th><button className="vtu-sort" onClick={() => sortColumn('date')}>Date{arrow('date')}</button></th>
-                  <th><button className="vtu-sort" onClick={() => sortColumn('type')}>Type{arrow('type')}</button></th>
-                  <th><button className="vtu-sort" onClick={() => sortColumn('amount')}>Amount{arrow('amount')}</button></th>
-                </tr>
-              </thead>
-              <tbody>
-                {history.data.map((e) => (
-                  <tr key={e.id}>
-                    <td>
-                      <strong>{e.description}</strong>
-                      <span className="vendor-reference">{e.reference}</span>
-                    </td>
-                    <td>{new Date(e.createdAt).toLocaleString('en-NG')}</td>
-                    <td>
-                      <span className={`vtu-badge ${e.direction === 'CREDIT' ? 'success' : 'pending'}`}>
-                        {e.direction === 'CREDIT' ? 'Money in' : 'Money out'}
-                      </span>
-                    </td>
-                    <td className="vendor-amount">
-                      {e.direction === 'CREDIT' ? '+' : '−'}{naira(e.amount)}
-                    </td>
-                  </tr>
-                ))}
-              </tbody>
-            </table>
-          </div>
-        )}
+      {error && <div className="xv-alert failed">{error}</div>}
 
-        {history && history.pagination.totalPages > 1 && (
-          <div className="vtu-actions">
-            <button className="vendor-secondary-button" disabled={page <= 1} onClick={() => setPage(page - 1)}>Previous</button>
-            <span>Page {history.pagination.page} of {history.pagination.totalPages}</span>
-            <button className="vendor-secondary-button" disabled={page >= history.pagination.totalPages} onClick={() => setPage(page + 1)}>Next</button>
+      <section className="xv-panel" style={{ marginTop: 12 }}>
+        {loading && items.length === 0 && [0, 1, 2, 3].map((i) => (
+          <div className="xv-row" key={i}>
+            <span className="xv-skel" style={{ width: 44, height: 44, borderRadius: 22 }} />
+            <div style={{ flex: 1 }}>
+              <span className="xv-skel" style={{ height: 13, width: '55%', marginBottom: 8 }} />
+              <span className="xv-skel" style={{ height: 11, width: '30%' }} />
+            </div>
           </div>
-        )}
+        ))}
+        {!loading && items.length === 0 && !error && <div className="xv-empty">No wallet activity matches these filters.</div>}
+
+        {items.map((e) => {
+          const credit = e.direction === 'CREDIT';
+          return (
+            <div className="xv-row" key={e.id}>
+              <span className={`xv-row-ico ${credit ? 'success' : 'neutral'}`}>
+                <Icon name={credit ? 'in' : 'out'} size={20} />
+              </span>
+              <div className="xv-row-main">
+                <strong style={{ textTransform: 'none' }}>{e.description}</strong>
+                <span>{credit ? 'Money in' : 'Money out'} · {timeAgo(e.createdAt)}</span>
+              </div>
+              <div className="xv-row-end">
+                <strong style={{ color: credit ? '#047857' : undefined }}>{credit ? '+' : '−'}{naira(e.amount)}</strong>
+              </div>
+            </div>
+          );
+        })}
       </section>
+
+      {items.length > 0 && (
+        <>
+          {page < totalPages && (
+            <button className="xv-btn soft xv-more" disabled={loading} onClick={() => fetchPage(page + 1, false)}>
+              {loading ? 'Loading…' : 'Load more'}
+            </button>
+          )}
+          <p className="xv-note">Showing {items.length} of {total}</p>
+        </>
+      )}
     </VendorShell>
   );
 }
