@@ -1,4 +1,6 @@
+
 import { randomBytes, randomUUID } from 'crypto';
+
 import {
   Inject,
   Injectable,
@@ -7,10 +9,13 @@ import {
   ServiceUnavailableException,
   BadRequestException,
 } from '@nestjs/common';
+
 import { ConfigService } from '@nestjs/config';
 import { PrismaService } from '../common/prisma.service';
+
 import {
   AGGREGATOR,
+  AggregatorService,
   NetworkCode,
   ProviderAmbiguousError,
   ProviderConfigError,
@@ -18,14 +23,31 @@ import {
   ProviderRejectedError,
   ProviderTransaction,
   VtuAggregator,
+  ElectricityVerificationRequest,
+  CableVerificationRequest,
 } from '../aggregators/aggregator.types';
+
 import { WalletsService } from '../wallets/wallets.service';
 import { OPEN_STATUSES, VtuStatus } from '../wallets/vtu-transaction-status';
+
 import { Pricing, priceFromFace } from './pricing';
-import { PurchaseAirtimeDto, PurchaseDataDto } from './dto/purchase.dto';
+
+import {
+  PurchaseAirtimeDto,
+  PurchaseDataDto,
+  ElectricityMeterVerificationDto,
+  PurchaseElectricityDto,
+  CableSmartcardVerificationDto,
+  PurchaseCableDto,
+} from './dto/purchase.dto';
+
 import { ReconciliationService } from './reconciliation.service';
 
-const FINAL_FOR_VENDOR: string[] = [VtuStatus.SUCCESSFUL, VtuStatus.FAILED, VtuStatus.REFUNDED];
+const FINAL_FOR_VENDOR: string[] = [
+  VtuStatus.SUCCESSFUL,
+  VtuStatus.FAILED,
+  VtuStatus.REFUNDED,
+];
 
 @Injectable()
 export class PurchasesService {
@@ -44,41 +66,316 @@ export class PurchasesService {
     return Number.isInteger(n) && n >= 0 ? n : fallback;
   }
 
-  // ------------------------------------------------------------------ catalog
+  private numericNaira(value: unknown): number | undefined {
+    const amount =
+      typeof value === 'number'
+        ? value
+        : typeof value === 'string'
+          ? Number(value)
+          : NaN;
+
+    return Number.isFinite(amount) && amount > 0
+      ? amount
+      : undefined;
+  }
+
+  // --------------------------------------------------------------- provider errors
+
+  private assertReadyOrUnavailable(service: AggregatorService) {
+    try {
+      this.provider.assertReady(service);
+    } catch (error) {
+      this.throwUnavailable(error);
+    }
+  }
+
+  private throwUnavailable(error: unknown): never {
+    if (
+      error instanceof ProviderContractNotConfiguredError ||
+      error instanceof ProviderConfigError
+    ) {
+      this.logger.error(`Provider not ready: ${error.message}`);
+    } else {
+      this.logger.warn(
+        `Provider unavailable: ${(error as any)?.message ?? error}`,
+      );
+    }
+
+    throw new ServiceUnavailableException(
+      'This service is temporarily unavailable. You have not been charged.',
+    );
+  }
+
+  private throwReadError(error: unknown): never {
+    if (
+      error instanceof ProviderRejectedError &&
+      !error.operational
+    ) {
+      throw new BadRequestException(error.message);
+    }
+
+    this.throwUnavailable(error);
+  }
+
+  // ------------------------------------------------------------------ catalogue
 
   async listDataPlans(network: NetworkCode) {
     try {
       const plans = await this.provider.listDataPlans(network);
       const bps = this.int('VTU_DATA_WHOLESALE_DISCOUNT_BPS', 0);
+
       return plans.map((p) => ({
         code: p.code,
         network: p.network,
         name: p.name,
         validity: p.validity,
-        priceNaira: priceFromFace(p.priceKobo, bps).sellingPriceKobo / 100,
+        priceNaira:
+          priceFromFace(p.priceKobo, bps).sellingPriceKobo / 100,
       }));
     } catch (error) {
       this.throwUnavailable(error);
     }
   }
 
-  // ----------------------------------------------------------------- list catalog
   async listCatalog() {
-  try {
-    return await this.provider.listCatalog();
-  } catch (error) {
-    this.throwUnavailable(error);
+    try {
+      return await this.provider.listCatalog();
+    } catch (error) {
+      this.throwUnavailable(error);
+    }
   }
-}
 
+  async listCablePackages(provider: any) {
+    try {
+      const packages = await this.provider.listCablePackages(provider);
+      const bps = this.int('VTU_CABLE_WHOLESALE_DISCOUNT_BPS', 0);
 
-  // ---------------------------------------------------------------- purchases
+      return packages.map((item) => ({
+        code: item.code,
+        name: item.name,
+        priceNaira:
+          priceFromFace(item.priceKobo, bps).sellingPriceKobo / 100,
+        fixedPrice: item.fixedPrice,
+      }));
+    } catch (error) {
+      this.throwUnavailable(error);
+    }
+  }
 
-  async purchaseAirtime(vendorId: string, idempotencyKey: string, dto: PurchaseAirtimeDto) {
+  // ----------------------------------------------------------- electricity
+
+  private electricityVerificationRequest(
+    dto: ElectricityMeterVerificationDto,
+  ): ElectricityVerificationRequest {
+    return {
+      discoSlug: dto.discoSlug,
+      meterNumber: dto.meterNumber,
+      meterType: dto.meterType,
+    };
+  }
+
+  async verifyElectricityMeter(
+    dto: ElectricityMeterVerificationDto,
+  ) {
+    this.assertReadyOrUnavailable('electricity');
+
+    try {
+      return await this.provider.verifyElectricityMeter(
+        this.electricityVerificationRequest(dto),
+      );
+    } catch (error) {
+      this.throwReadError(error);
+    }
+  }
+
+  async purchaseElectricity(
+    vendorId: string,
+    idempotencyKey: string,
+    dto: PurchaseElectricityDto,
+  ) {
+    const min = this.int('VTU_ELECTRICITY_MIN_NAIRA', 100);
+    const max = this.int('VTU_ELECTRICITY_MAX_NAIRA', 1_000_000);
+
+    if (dto.amountNaira < min || dto.amountNaira > max) {
+      throw new BadRequestException(
+        `Electricity amount must be between ₦${min} and ₦${max}.`,
+      );
+    }
+
+    // Verify the meter immediately before purchasing.
+    // The vendor cannot submit an unverified meter or customer name.
+    const verification = await this.verifyElectricityMeter(dto);
+
+    const providerMinimum = this.numericNaira(
+      verification.minimum_purchase_amount,
+    );
+
+    if (
+      providerMinimum !== undefined &&
+      dto.amountNaira < providerMinimum
+    ) {
+      throw new BadRequestException(
+        `The minimum purchase amount for this meter is ₦${providerMinimum}.`,
+      );
+    }
+
+    const pricing = priceFromFace(
+      dto.amountNaira * 100,
+      this.int('VTU_ELECTRICITY_WHOLESALE_DISCOUNT_BPS', 0),
+    );
+
+    return this.execute({
+      vendorId,
+      idempotencyKey,
+      service: 'electricity',
+      network: dto.discoSlug,
+      recipient: dto.meterNumber,
+      productCode: dto.meterType,
+      pricing,
+      call: (providerRequestId) =>
+        this.provider.purchaseElectricity({
+          providerRequestId,
+          discoSlug: dto.discoSlug,
+          meterNumber: dto.meterNumber,
+          meterType: dto.meterType,
+          amountNaira: dto.amountNaira,
+        }),
+    });
+  }
+
+  // --------------------------------------------------------------- cable TV
+
+  private cableVerificationRequest(
+    dto: CableSmartcardVerificationDto,
+  ): CableVerificationRequest {
+    return {
+      provider: dto.provider,
+      smartcardNumber: dto.smartcardNumber,
+    };
+  }
+
+  async verifyCableSmartcard(
+    dto: CableSmartcardVerificationDto,
+  ) {
+    this.assertReadyOrUnavailable('cable_tv');
+
+    try {
+      return await this.provider.verifyCableSmartcard(
+        this.cableVerificationRequest(dto),
+      );
+    } catch (error) {
+      this.throwReadError(error);
+    }
+  }
+
+  async purchaseCable(
+    vendorId: string,
+    idempotencyKey: string,
+    dto: PurchaseCableDto,
+  ) {
+    const subscriptionType = dto.subscriptionType ?? 'renew';
+    const quantity = dto.quantity ?? 1;
+
+    if (
+      dto.provider === 'startimes' &&
+      !dto.variationCode
+    ) {
+      throw new BadRequestException(
+        'StarTimes purchases require a variationCode.',
+      );
+    }
+
+    if (
+      subscriptionType === 'change' &&
+      !dto.variationCode
+    ) {
+      throw new BadRequestException(
+        'A variationCode is required when changing a cable package.',
+      );
+    }
+
+    // Re-verify the smartcard immediately before purchase.
+    const verification = await this.verifyCableSmartcard(dto);
+
+    let faceValueKobo: number;
+    let productCode: string | null = dto.variationCode ?? subscriptionType;
+
+    if (subscriptionType === 'change') {
+      const packages = await this.provider.listCablePackages(
+        dto.provider,
+      );
+
+      const selected = packages.find(
+        (item) => item.code === dto.variationCode,
+      );
+
+      if (!selected) {
+        throw new NotFoundException(
+          'The selected cable package was not found.',
+        );
+      }
+
+      if (!selected.fixedPrice) {
+        throw new BadRequestException(
+          'The selected cable package does not have a fixed price and cannot be purchased through this flow.',
+        );
+      }
+
+      faceValueKobo = selected.priceKobo * quantity;
+      productCode = selected.code;
+    } else {
+      const renewalAmount =
+        this.numericNaira(verification.renewal_amount) ??
+        this.numericNaira(verification.current_bouquet_price);
+
+      if (!renewalAmount) {
+        throw new BadRequestException(
+          'The provider did not return a valid renewal amount. Select a package instead.',
+        );
+      }
+
+      faceValueKobo = Math.round(renewalAmount * 100);
+    }
+
+    const pricing = priceFromFace(
+      faceValueKobo,
+      this.int('VTU_CABLE_WHOLESALE_DISCOUNT_BPS', 0),
+    );
+
+    return this.execute({
+      vendorId,
+      idempotencyKey,
+      service: 'cable_tv',
+      network: dto.provider,
+      recipient: dto.smartcardNumber,
+      productCode,
+      pricing,
+      call: (providerRequestId) =>
+        this.provider.purchaseCable({
+          providerRequestId,
+          provider: dto.provider,
+          smartcardNumber: dto.smartcardNumber,
+          subscriptionType,
+          variationCode: dto.variationCode,
+          quantity,
+        }),
+    });
+  }
+
+  // --------------------------------------------------------------- airtime
+
+  async purchaseAirtime(
+    vendorId: string,
+    idempotencyKey: string,
+    dto: PurchaseAirtimeDto,
+  ) {
     const min = this.int('VTU_AIRTIME_MIN_NAIRA', 50);
     const max = this.int('VTU_AIRTIME_MAX_NAIRA', 50_000);
+
     if (dto.amountNaira < min || dto.amountNaira > max) {
-      throw new BadRequestException(`Airtime amount must be between ₦${min} and ₦${max}.`);
+      throw new BadRequestException(
+        `Airtime amount must be between ₦${min} and ₦${max}.`,
+      );
     }
 
     const pricing = priceFromFace(
@@ -91,7 +388,7 @@ export class PurchasesService {
       idempotencyKey,
       service: 'airtime',
       network: dto.network,
-      phone: dto.phone,
+      recipient: dto.phone,
       productCode: null,
       pricing,
       call: (providerRequestId) =>
@@ -104,10 +401,17 @@ export class PurchasesService {
     });
   }
 
-  async purchaseData(vendorId: string, idempotencyKey: string, dto: PurchaseDataDto) {
+  // ------------------------------------------------------------------- data
+
+  async purchaseData(
+    vendorId: string,
+    idempotencyKey: string,
+    dto: PurchaseDataDto,
+  ) {
     this.assertReadyOrUnavailable('data');
 
     let plans;
+
     try {
       plans = await this.provider.listDataPlans(dto.network);
     } catch (error) {
@@ -115,17 +419,22 @@ export class PurchasesService {
     }
 
     const plan = plans.find((p) => p.code === dto.planCode);
-    if (!plan) throw new NotFoundException('Data plan not found.');
 
-    // Price comes from the provider catalogue on the server. The client never supplies it.
-    const pricing = priceFromFace(plan.priceKobo, this.int('VTU_DATA_WHOLESALE_DISCOUNT_BPS', 0));
+    if (!plan) {
+      throw new NotFoundException('Data plan not found.');
+    }
+
+    const pricing = priceFromFace(
+      plan.priceKobo,
+      this.int('VTU_DATA_WHOLESALE_DISCOUNT_BPS', 0),
+    );
 
     return this.execute({
       vendorId,
       idempotencyKey,
       service: 'data',
       network: dto.network,
-      phone: dto.phone,
+      recipient: dto.phone,
       productCode: plan.code,
       pricing,
       call: (providerRequestId) =>
@@ -138,22 +447,7 @@ export class PurchasesService {
     });
   }
 
-  private assertReadyOrUnavailable(service: 'airtime' | 'data') {
-    try {
-      this.provider.assertReady(service);
-    } catch (error) {
-      this.throwUnavailable(error);
-    }
-  }
-
-  private throwUnavailable(error: unknown): never {
-    if (error instanceof ProviderContractNotConfiguredError || error instanceof ProviderConfigError) {
-      this.logger.error(`Provider not ready: ${error.message}`);
-    } else {
-      this.logger.warn(`Provider unavailable: ${(error as any)?.message ?? error}`);
-    }
-    throw new ServiceUnavailableException('This service is temporarily unavailable. You have not been charged.');
-  }
+  // --------------------------------------------------------------- execution
 
   private newReference(): string {
     return `XV-${Date.now().toString(36).toUpperCase()}-${randomBytes(4).toString('hex').toUpperCase()}`;
@@ -162,34 +456,44 @@ export class PurchasesService {
   private async execute(args: {
     vendorId: string;
     idempotencyKey: string;
-    service: 'airtime' | 'data';
-    network: NetworkCode;
-    phone: string;
+    service: AggregatorService;
+    network: string;
+    recipient: string;
     productCode: string | null;
     pricing: Pricing;
     call: (providerRequestId: string) => Promise<ProviderTransaction>;
   }) {
-    // 1. Refuse BEFORE any debit if the provider is not usable.
     this.assertReadyOrUnavailable(args.service);
 
-    // 2. Debit wallet + create PENDING row atomically (idempotent per vendor + key).
-    const { transaction, duplicate } = await this.wallets.createPurchase({
-      vendorId: args.vendorId,
-      reference: this.newReference(),
-      idempotencyKey: args.idempotencyKey,
-      providerRequestId: randomUUID(),
-      serviceType: args.service,
-      network: args.network,
-      productCode: args.productCode,
-      recipient: args.phone,
-      wholesaleCostKobo: args.pricing.wholesaleCostKobo,
-      sellingPriceKobo: args.pricing.sellingPriceKobo,
-    });
+    const { transaction, duplicate } =
+      await this.wallets.createPurchase({
+        vendorId: args.vendorId,
+        reference: this.newReference(),
+        idempotencyKey: args.idempotencyKey,
+        providerRequestId: randomUUID(),
+        serviceType: args.service,
+        network: args.network,
+        productCode: args.productCode,
+        recipient: args.recipient,
+        wholesaleCostKobo: args.pricing.wholesaleCostKobo,
+        sellingPriceKobo: args.pricing.sellingPriceKobo,
+      });
 
-    // 3. A replay returns the existing state and NEVER calls the provider again.
-    if (duplicate) return { ...this.view(transaction), duplicate: true };
+    if (duplicate) {
+      return {
+        ...this.view(transaction),
+        duplicate: true,
+      };
+    }
 
-    return { ...(await this.dispatch(transaction.id, transaction.providerRequestId!, args.call)), duplicate: false };
+    return {
+      ...(await this.dispatch(
+        transaction.id,
+        transaction.providerRequestId!,
+        args.call,
+      )),
+      duplicate: false,
+    };
   }
 
   private async dispatch(
@@ -197,9 +501,11 @@ export class PurchasesService {
     providerRequestId: string,
     call: (providerRequestId: string) => Promise<ProviderTransaction>,
   ) {
-    // Only the request that created the row gets here; markProcessing guards against the reconciler racing us.
     const started = await this.wallets.markProcessing(transactionId);
-    if (!started) return this.view(await this.mustFind(transactionId));
+
+    if (!started) {
+      return this.view(await this.mustFind(transactionId));
+    }
 
     let result: ProviderTransaction;
 
@@ -219,29 +525,46 @@ export class PurchasesService {
         providerResponse: result.raw,
       });
     } catch (error: any) {
-      // The provider answered but we could not record it. The purchase may have succeeded:
-      // NEVER refund; park it so webhook/reconciliation resolves it from the provider's truth.
-      this.logger.error(`Failed to record provider outcome for ${transactionId}: ${error?.message ?? error}`);
+      this.logger.error(
+        `Failed to record provider outcome for ${transactionId}: ${error?.message ?? error}`,
+      );
+
       await this.wallets
         .markRequiresReconciliation(transactionId, 'record_failed')
-        .catch((e) => this.logger.error(`Could not park ${transactionId}: ${e?.message ?? e}`));
+        .catch((e) =>
+          this.logger.error(
+            `Could not park ${transactionId}: ${e?.message ?? e}`,
+          ),
+        );
     }
 
     return this.view(await this.mustFind(transactionId));
   }
 
-  private async handleCallError(transactionId: string, error: any) {
-    // Definitively NOT created -> safe to fail and reverse.
+  private async handleCallError(
+    transactionId: string,
+    error: any,
+  ) {
     const neverSent =
       error instanceof ProviderRejectedError ||
       error instanceof ProviderConfigError ||
       error instanceof ProviderContractNotConfiguredError;
 
     if (neverSent) {
-      if (error instanceof ProviderRejectedError && error.operational) {
-        this.logger.error(`OPERATIONAL provider rejection (${error.code}): check VTU.ng credentials/scopes/IP/float.`);
+      if (
+        error instanceof ProviderRejectedError &&
+        error.operational
+      ) {
+        this.logger.error(
+          `OPERATIONAL provider rejection (${error.code}): check VTU.ng credentials/scopes/IP/float.`,
+        );
       }
-      const code = error instanceof ProviderRejectedError ? error.code : 'provider_not_configured';
+
+      const code =
+        error instanceof ProviderRejectedError
+          ? error.code
+          : 'provider_not_configured';
+
       try {
         await this.wallets.applyProviderOutcome({
           match: { transactionId },
@@ -250,26 +573,50 @@ export class PurchasesService {
           failureReason: `provider_rejected:${code}`,
         });
       } catch (e: any) {
-        this.logger.error(`Could not reverse rejected purchase ${transactionId}: ${e?.message ?? e}`);
-        await this.wallets.markRequiresReconciliation(transactionId, 'reversal_failed').catch(() => undefined);
+        this.logger.error(
+          `Could not reverse rejected purchase ${transactionId}: ${e?.message ?? e}`,
+        );
+
+        await this.wallets
+          .markRequiresReconciliation(
+            transactionId,
+            'reversal_failed',
+          )
+          .catch(() => undefined);
       }
+
       return;
     }
 
-    // Timeout / network / 5xx / 429 / 409 / bad body / anything unexpected: OUTCOME UNKNOWN.
     if (!(error instanceof ProviderAmbiguousError)) {
-      this.logger.error(`Unexpected error during provider call for ${transactionId}: ${error?.message ?? error}`);
+      this.logger.error(
+        `Unexpected error during provider call for ${transactionId}: ${error?.message ?? error}`,
+      );
     }
+
     await this.wallets
-      .markRequiresReconciliation(transactionId, error?.name ?? 'unknown')
-      .catch((e) => this.logger.error(`Could not park ${transactionId}: ${e?.message ?? e}`));
+      .markRequiresReconciliation(
+        transactionId,
+        error?.name ?? 'unknown',
+      )
+      .catch((e) =>
+        this.logger.error(
+          `Could not park ${transactionId}: ${e?.message ?? e}`,
+        ),
+      );
   }
 
   // -------------------------------------------------------------- read models
 
   private async mustFind(id: string) {
-    const txn = await this.prisma.vtuTransaction.findUnique({ where: { id } });
-    if (!txn) throw new NotFoundException('Transaction not found.');
+    const txn = await this.prisma.vtuTransaction.findUnique({
+      where: { id },
+    });
+
+    if (!txn) {
+      throw new NotFoundException('Transaction not found.');
+    }
+
     return txn;
   }
 
@@ -296,7 +643,6 @@ export class PurchasesService {
       chargedNaira: t.wholesaleCostKobo / 100,
       profitNaira: t.profitKobo / 100,
       status: t.status,
-      /** true only for SUCCESSFUL / FAILED / REFUNDED. PENDING, PROCESSING, REQUIRES_RECONCILIATION, CANCELLED are not final. */
       final: FINAL_FOR_VENDOR.includes(t.status),
       failureReason: t.failureReason,
       createdAt: t.createdAt,
@@ -305,18 +651,34 @@ export class PurchasesService {
     };
   }
 
-  async getByReference(vendorId: string, reference: string) {
-    const txn = await this.prisma.vtuTransaction.findFirst({ where: { vendorId, reference } });
-    if (!txn) throw new NotFoundException('Transaction not found.');
+  async getByReference(
+    vendorId: string,
+    reference: string,
+  ) {
+    const txn = await this.prisma.vtuTransaction.findFirst({
+      where: { vendorId, reference },
+    });
+
+    if (!txn) {
+      throw new NotFoundException('Transaction not found.');
+    }
+
     return this.view(txn);
   }
 
-  async list(vendorId: string, page = 1, limit = 20, status?: string, serviceType?: string) {
+  async list(
+    vendorId: string,
+    page = 1,
+    limit = 20,
+    status?: string,
+    serviceType?: string,
+  ) {
     const where = {
       vendorId,
       ...(status ? { status } : {}),
       ...(serviceType ? { serviceType } : {}),
     };
+
     const [rows, total] = await this.prisma.$transaction([
       this.prisma.vtuTransaction.findMany({
         where,
@@ -326,25 +688,41 @@ export class PurchasesService {
       }),
       this.prisma.vtuTransaction.count({ where }),
     ]);
+
     return {
       data: rows.map((r) => this.view(r)),
-      pagination: { page, limit, total, totalPages: Math.ceil(total / limit) },
+      pagination: {
+        page,
+        limit,
+        total,
+        totalPages: Math.ceil(total / limit),
+      },
     };
   }
 
-  /** Vendor-triggered re-check. Throttled to respect the provider's per-transaction polling limit. */
   async verify(vendorId: string, reference: string) {
-    const txn = await this.prisma.vtuTransaction.findFirst({ where: { vendorId, reference } });
-    if (!txn) throw new NotFoundException('Transaction not found.');
+    const txn = await this.prisma.vtuTransaction.findFirst({
+      where: { vendorId, reference },
+    });
+
+    if (!txn) {
+      throw new NotFoundException('Transaction not found.');
+    }
 
     const open = OPEN_STATUSES.includes(txn.status);
-    const checkedRecently = txn.lastVerifiedAt && Date.now() - txn.lastVerifiedAt.getTime() < 15_000;
-    const tooNew = Date.now() - txn.createdAt.getTime() < 20_000; // let an in-flight request finish
+
+    const checkedRecently =
+      txn.lastVerifiedAt &&
+      Date.now() - txn.lastVerifiedAt.getTime() < 15_000;
+
+    const tooNew =
+      Date.now() - txn.createdAt.getTime() < 20_000;
 
     if (open && !checkedRecently && !tooNew) {
       await this.reconciliation.reconcileOne(txn);
       return this.view(await this.mustFind(txn.id));
     }
+
     return this.view(txn);
   }
 }

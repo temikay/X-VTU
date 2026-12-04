@@ -3,10 +3,20 @@ import { ProviderOutcome } from '../wallets/vtu-transaction-status';
 export type NetworkCode = 'MTN' | 'GLO' | 'AIRTEL' | 'T2MOBILE';
 export const NETWORKS: readonly NetworkCode[] = ['MTN', 'GLO', 'AIRTEL', 'T2MOBILE'];
 
-export type AggregatorService = 'airtime' | 'data';
+export type AggregatorService = 'airtime' | 'data' | 'electricity' | 'cable_tv';
+export type MeterType = 'prepaid' | 'postpaid';
+export type CableProvider = 'dstv' | 'gotv' | 'startimes';
+
+export const ELECTRICITY_DISCOS = [
+  'abedc', 'aedc', 'bedc', 'eedc', 'ekedc', 'ibedc',
+  'ikedc', 'jed', 'kaedco', 'kedco', 'phed', 'yedc',
+] as const;
+
+export const CABLE_PROVIDERS: readonly CableProvider[] = [
+  'dstv', 'gotv', 'startimes',
+];
 
 export interface AirtimePurchaseRequest {
-  /** Our own UUID, sent as the provider Idempotency-Key. */
   providerRequestId: string;
   network: NetworkCode;
   phone: string;
@@ -24,9 +34,38 @@ export interface DataPlan {
   code: string;
   network: NetworkCode;
   name: string;
-  /** Provider price in kobo (converted from the provider's major units). */
   priceKobo: number;
   validity?: string;
+}
+
+export interface ElectricityVerificationRequest {
+  discoSlug: string;
+  meterNumber: string;
+  meterType: MeterType;
+}
+
+export interface ElectricityPurchaseRequest extends ElectricityVerificationRequest {
+  providerRequestId: string;
+  amountNaira: number;
+}
+
+export interface CableVerificationRequest {
+  provider: CableProvider;
+  smartcardNumber: string;
+}
+
+export interface CablePurchaseRequest extends CableVerificationRequest {
+  providerRequestId: string;
+  subscriptionType: 'renew' | 'change';
+  variationCode?: string;
+  quantity?: number;
+}
+
+export interface CablePackage {
+  code: string;
+  name: string;
+  priceKobo: number;
+  fixedPrice: boolean;
 }
 
 export interface ProviderCatalogProvider {
@@ -43,29 +82,46 @@ export interface ProviderCatalogService {
   purchaseEndpoint?: string;
 }
 
-/** A transaction as reported by the provider, normalised. */
 export interface ProviderTransaction {
   outcome: ProviderOutcome;
   providerReference: string;
   providerTransactionId?: string;
   idempotencyKey?: string;
-  /** Raw (non-sensitive) provider object for audit storage. */
   raw: Record<string, unknown>;
 }
 
 export type LookupResult =
   | { kind: 'found'; transaction: ProviderTransaction }
-  /** HTTP 404 for the idempotency key. In LIVE only, this means "never created". */
   | { kind: 'not_found' };
 
 export interface VtuAggregator {
   readonly name: string;
   readonly environment: 'sandbox' | 'live';
-  /** Throws ProviderContractNotConfiguredError / ProviderConfigError BEFORE any money moves. */
+
   assertReady(service: AggregatorService): void;
+
   listDataPlans(network: NetworkCode): Promise<DataPlan[]>;
   purchaseAirtime(req: AirtimePurchaseRequest): Promise<ProviderTransaction>;
   purchaseData(req: DataPurchaseRequest): Promise<ProviderTransaction>;
+
+  verifyElectricityMeter(
+    req: ElectricityVerificationRequest,
+  ): Promise<Record<string, unknown>>;
+
+  purchaseElectricity(
+    req: ElectricityPurchaseRequest,
+  ): Promise<ProviderTransaction>;
+
+  verifyCableSmartcard(
+    req: CableVerificationRequest,
+  ): Promise<Record<string, unknown>>;
+
+  listCablePackages(provider: CableProvider): Promise<CablePackage[]>;
+
+  purchaseCable(
+    req: CablePurchaseRequest,
+  ): Promise<ProviderTransaction>;
+
   findByRequestId(providerRequestId: string): Promise<LookupResult>;
   getBalanceKobo(): Promise<number>;
   listCatalog(): Promise<ProviderCatalogService[]>;
@@ -73,7 +129,6 @@ export interface VtuAggregator {
 
 export const AGGREGATOR = Symbol('VTU_AGGREGATOR');
 
-/** Misconfiguration (missing key, env mismatch). Nothing was sent. */
 export class ProviderConfigError extends Error {
   constructor(message: string) {
     super(message);
@@ -81,7 +136,6 @@ export class ProviderConfigError extends Error {
   }
 }
 
-/** A part of the VTU.ng contract that has not been filled in yet (see vtu-ng.contract.ts). */
 export class ProviderContractNotConfiguredError extends Error {
   constructor(public readonly item: string) {
     super(`VTU.ng contract item not configured: ${item}. See apps/api/src/aggregators/vtu-ng.contract.ts`);
@@ -89,16 +143,11 @@ export class ProviderContractNotConfiguredError extends Error {
   }
 }
 
-/**
- * The provider DEFINITELY did not create the transaction (documented structured 4xx error).
- * Safe to fail locally and reverse the debit.
- */
 export class ProviderRejectedError extends Error {
   constructor(
     public readonly httpStatus: number,
     public readonly code: string,
     message: string,
-    /** True for credential/scope/IP/env problems: our fault, alert operators. */
     public readonly operational: boolean,
   ) {
     super(message);
@@ -106,10 +155,6 @@ export class ProviderRejectedError extends Error {
   }
 }
 
-/**
- * Outcome UNKNOWN: timeout, network error, 5xx, 429, 409 in-progress, unparseable body.
- * Never refund on this. Reconcile via findByRequestId().
- */
 export class ProviderAmbiguousError extends Error {
   constructor(message: string, public readonly cause?: unknown) {
     super(message);
