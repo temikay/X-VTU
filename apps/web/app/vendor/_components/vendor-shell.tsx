@@ -1,26 +1,36 @@
 'use client';
 
-import { ReactNode, useEffect, useRef, useState } from 'react';
+import './vendor-ui.css';
+import { ReactNode, useCallback, useEffect, useState } from 'react';
 import Link from 'next/link';
 import { usePathname, useRouter } from 'next/navigation';
+import Icon, { IconName } from './icons';
+import { naira } from './vtu-utils';
 
-const navigation = [
-  { label: 'Overview', href: '/vendor/dashboard', icon: '▦' },
-  { label: 'Buy Airtime', href: '/vendor/airtime', icon: '▣' },
-  { label: 'Buy Data', href: '/vendor/data', icon: '◈' },
-  { label: 'Transactions', href: '/vendor/transactions', icon: '⇄' },
-  { label: 'My Wallet', href: '/vendor/wallet', icon: '▤' },
+type NavItem = { label: string; short: string; href: string; icon: IconName; mobile: boolean };
+
+const NAV: NavItem[] = [
+  { label: 'Overview', short: 'Home', href: '/vendor/dashboard', icon: 'home', mobile: true },
+  { label: 'Buy Airtime', short: 'Airtime', href: '/vendor/airtime', icon: 'airtime', mobile: true },
+  { label: 'Buy Data', short: 'Data', href: '/vendor/data', icon: 'data', mobile: true },
+  { label: 'Transactions', short: 'History', href: '/vendor/transactions', icon: 'history', mobile: true },
+  { label: 'My Wallet', short: 'Wallet', href: '/vendor/wallet', icon: 'wallet', mobile: true },
+  { label: 'Fund Wallet', short: 'Fund', href: '/vendor/fund', icon: 'fund', mobile: false },
 ];
 
 export default function VendorShell({ title, children }: { title: string; children: ReactNode }) {
   const router = useRouter();
   const pathname = usePathname();
-  const [name, setName] = useState('Vendor');
-  const [email, setEmail] = useState('');
-  const [business, setBusiness] = useState('');
-  const [menuOpen, setMenuOpen] = useState(false);
+  const [name, setName] = useState('');
+  const [balance, setBalance] = useState<number | null>(null);
   const [loggingOut, setLoggingOut] = useState(false);
-  const menuRef = useRef<HTMLDivElement>(null);
+
+  const loadBalance = useCallback(() => {
+    fetch('/api/vtu/wallets/me', { cache: 'no-store' })
+      .then((r) => (r.ok ? r.json() : null))
+      .then((w) => w && setBalance((w.availableBalanceKobo ?? 0) / 100))
+      .catch(() => undefined);
+  }, []);
 
   useEffect(() => {
     fetch('/api/vendor/me', { cache: 'no-store' })
@@ -31,32 +41,23 @@ export default function VendorShell({ title, children }: { title: string; childr
         }
         return r.ok ? r.json() : null;
       })
-      .then((p) => {
-        if (p) {
-          setName(p.fullName ?? 'Vendor');
-          setEmail(p.email ?? '');
-          setBusiness(p.businessName ?? '');
-        }
-      })
+      .then((p) => p && setName(((p.fullName ?? '') as string).trim()))
       .catch(() => undefined);
   }, [router]);
 
-  // Close the avatar menu on outside click or Escape.
+  // Keep the balance fresh: on every page change, when the tab regains focus, and on demand.
   useEffect(() => {
-    if (!menuOpen) return;
-    const onMouseDown = (e: MouseEvent) => {
-      if (menuRef.current && !menuRef.current.contains(e.target as Node)) setMenuOpen(false);
-    };
-    const onKeyDown = (e: KeyboardEvent) => {
-      if (e.key === 'Escape') setMenuOpen(false);
-    };
-    document.addEventListener('mousedown', onMouseDown);
-    document.addEventListener('keydown', onKeyDown);
+    loadBalance();
+    const onFocus = () => document.visibilityState === 'visible' && loadBalance();
+    window.addEventListener('xv:balance', loadBalance);
+    window.addEventListener('focus', onFocus);
+    document.addEventListener('visibilitychange', onFocus);
     return () => {
-      document.removeEventListener('mousedown', onMouseDown);
-      document.removeEventListener('keydown', onKeyDown);
+      window.removeEventListener('xv:balance', loadBalance);
+      window.removeEventListener('focus', onFocus);
+      document.removeEventListener('visibilitychange', onFocus);
     };
-  }, [menuOpen]);
+  }, [loadBalance, pathname]);
 
   async function logout() {
     if (loggingOut) return;
@@ -69,66 +70,58 @@ export default function VendorShell({ title, children }: { title: string; childr
     }
   }
 
+  const firstName = name.split(/\s+/)[0] || 'Vendor';
+  const isActive = (href: string) => pathname === href || pathname.startsWith(`${href}/`);
+
   return (
-    <div className="vendor-layout">
-      <aside className="vendor-sidebar">
-        <Link href="/vendor/dashboard" className="vendor-brand">
+    <div className="xv-app">
+      <aside className="xv-side">
+        <Link href="/vendor/dashboard" className="xv-brand">
           X-VTU<span>.</span>
           <small>VENDOR PORTAL</small>
         </Link>
-        <div className="vendor-nav-heading">WORKSPACE</div>
-        <nav className="vendor-navigation">
-          {navigation.map((item) => (
-            <Link key={item.href} href={item.href} className={`vendor-nav-link ${pathname === item.href ? 'active' : ''}`}>
-              <span className="vendor-nav-icon">{item.icon}</span>
-              <span>{item.label}</span>
+        <nav className="xv-nav" aria-label="Main">
+          {NAV.map((item) => (
+            <Link key={item.href} href={item.href} className={isActive(item.href) ? 'active' : ''}>
+              <Icon name={item.icon} size={20} />
+              {item.label}
             </Link>
           ))}
         </nav>
-        <div className="vendor-sidebar-bottom">
-          <div className="vendor-sidebar-account">
-            <div className="vendor-avatar">{name.charAt(0).toUpperCase()}</div>
-            <div className="vendor-account-details">
-              <strong>{name}</strong>
-              <span>{business}</span>
-            </div>
+        <div className="xv-side-foot">
+          <div className="xv-avatar">{firstName.charAt(0).toUpperCase()}</div>
+          <div style={{ minWidth: 0 }}>
+            <strong>{name || 'Vendor'}</strong>
+            <span>{balance === null ? '…' : naira(balance)}</span>
           </div>
         </div>
       </aside>
 
-      <main className="vendor-main">
-        <header className="vendor-topbar">
-          <div>
-            <div className="vendor-breadcrumb">Workspace / {title}</div>
+      <main className="xv-main">
+        <header className="xv-top">
+          <div style={{ minWidth: 0 }}>
             <h1>{title}</h1>
+            <Link href="/vendor/wallet" className="xv-sub" aria-label="Open wallet">
+              <b>{firstName}</b>
+              <i />
+              <span>{balance === null ? '…' : naira(balance)}</span>
+            </Link>
           </div>
-
-          <div className="vtu-menu" ref={menuRef}>
-            <button
-              type="button"
-              className="vtu-avatar-button"
-              aria-label="Account menu"
-              aria-haspopup="menu"
-              aria-expanded={menuOpen}
-              onClick={() => setMenuOpen((open) => !open)}
-            >
-              {name.charAt(0).toUpperCase()}
-            </button>
-            {menuOpen && (
-              <div className="vtu-menu-panel" role="menu">
-                <div className="vtu-menu-user">
-                  <strong>{name}</strong>
-                  <span>{email || business}</span>
-                </div>
-                <button type="button" role="menuitem" className="vtu-menu-item" onClick={logout} disabled={loggingOut}>
-                  {loggingOut ? 'Signing out…' : 'Sign out'}
-                </button>
-              </div>
-            )}
-          </div>
+          <button type="button" className="xv-icon-btn" onClick={logout} disabled={loggingOut} aria-label="Sign out" title="Sign out">
+            <Icon name="logout" size={21} />
+          </button>
         </header>
-        <div className="vendor-content">{children}</div>
+        <div className="xv-content">{children}</div>
       </main>
+
+      <nav className="xv-bottom" aria-label="Primary">
+        {NAV.filter((n) => n.mobile).map((item) => (
+          <Link key={item.href} href={item.href} className={`xv-tab ${isActive(item.href) ? 'active' : ''}`}>
+            <Icon name={item.icon} size={22} />
+            {item.short}
+          </Link>
+        ))}
+      </nav>
     </div>
   );
 }

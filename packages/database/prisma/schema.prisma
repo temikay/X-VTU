@@ -107,6 +107,7 @@ model VendorProfile {
   wallet              Wallet?
   customers           Customer[]
   transactions        VtuTransaction[]
+  walletFundings      WalletFunding[]
   createdAt           DateTime           @default(now())
   updatedAt           DateTime           @updatedAt
 }
@@ -316,4 +317,23 @@ model PasswordResetToken {
 
   @@index([userId])
   @@index([expiresAt])
+}
+
+model WalletFunding {
+  id               String        @id @default(cuid())
+  vendorId         String
+  reference        String        @unique
+  amountKobo       Int
+  currency         String        @default("NGN")
+  status           PaymentStatus @default(INITIATED)
+  gatewayReference String?       @unique
+  verifiedAt       DateTime?
+  creditedAt       DateTime?
+  rawProviderData  Json?
+  vendor           VendorProfile @relation(fields: [vendorId], references: [id])
+  createdAt        DateTime      @default(now())
+  updatedAt        DateTime      @updatedAt
+
+  @@index([vendorId, createdAt])
+  @@index([status, createdAt])
 }

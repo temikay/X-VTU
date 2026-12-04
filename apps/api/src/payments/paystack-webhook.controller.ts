@@ -16,6 +16,10 @@ import {
 } from 'crypto';
 import { PrismaService } from '../common/prisma.service';
 import { MembershipService } from '../membership/membership.service';
+import {
+  FUNDING_REFERENCE_PREFIX,
+  WalletFundingService,
+} from '../wallet-funding/wallet-funding.service';
 
 @Controller('payments')
 export class PaystackWebhookController {
@@ -23,6 +27,7 @@ export class PaystackWebhookController {
     private readonly configService: ConfigService,
     private readonly prisma: PrismaService,
     private readonly membershipService: MembershipService,
+    private readonly walletFunding: WalletFundingService,
   ) {}
 
   @Post('paystack/webhook')
@@ -130,8 +135,11 @@ export class PaystackWebhookController {
 
         // Never activate membership from webhook payload alone.
         // MembershipService verifies the reference directly with Paystack.
-        const verification =
-        await this.membershipService.verifyPayment(reference);
+        // Wallet-funding references are handled by the wallet funding service;
+        // everything else is a membership payment, as before.
+        const verification = reference.startsWith(FUNDING_REFERENCE_PREFIX)
+          ? await this.walletFunding.verifyAndCredit(reference)
+          : await this.membershipService.verifyPayment(reference);
             if (
               verification.successful === false &&
               verification.status !== 'FAILED'

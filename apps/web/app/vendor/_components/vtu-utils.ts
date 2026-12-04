@@ -28,6 +28,9 @@ export const naira = (n: number) =>
 
 export type Tone = 'pending' | 'success' | 'failed';
 
+export const toneOf = (status: string): Tone =>
+  status === 'SUCCESSFUL' ? 'success' : status === 'FAILED' || status === 'REFUNDED' ? 'failed' : 'pending';
+
 /** Only SUCCESSFUL is ever shown as success. Anything unconfirmed is shown as pending. */
 export function describeStatus(p: Pick<Purchase, 'status' | 'chargedNaira'>): { tone: Tone; title: string; text: string } {
   switch (p.status) {
@@ -59,4 +62,19 @@ export async function readError(response: Response): Promise<string> {
   } catch {
     return 'Something went wrong.';
   }
+}
+
+/** Ask the shell to re-read the wallet balance (call after any action that moves money). */
+export function refreshBalance() {
+  if (typeof window !== 'undefined') window.dispatchEvent(new Event('xv:balance'));
+}
+
+export function timeAgo(iso: string): string {
+  const seconds = Math.max(0, Math.round((Date.now() - new Date(iso).getTime()) / 1000));
+  if (seconds < 60) return 'Just now';
+  const minutes = Math.round(seconds / 60);
+  if (minutes < 60) return `${minutes}m ago`;
+  const hours = Math.round(minutes / 60);
+  if (hours < 24) return `${hours}h ago`;
+  return new Date(iso).toLocaleDateString('en-NG', { day: 'numeric', month: 'short' });
 }

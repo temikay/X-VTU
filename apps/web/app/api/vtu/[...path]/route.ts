@@ -3,7 +3,7 @@ import { cookies } from 'next/headers';
 
 const API_BASE = process.env.XVTU_API_URL ?? 'http://localhost:4000/api';
 // Only these API areas are reachable through this proxy.
-const ALLOWED = new Set(['purchases', 'catalog', 'wallets']);
+const ALLOWED = new Set(['purchases', 'catalog', 'wallets', 'wallet-funding']);
 
 type RouteContext = { params: Promise<{ path: string[] }> };
 
