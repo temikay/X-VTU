@@ -1,0 +1,2568 @@
+diff --git a/.env.example b/.env.example
+index 6a70189..fc483eb 100644
+--- a/.env.example
++++ b/.env.example
+@@ -7,3 +7,24 @@ PAYMENT_SECRET_KEY=
+ PAYMENT_WEBHOOK_SECRET=
+ VTU_PROVIDER_BASE_URL=
+ VTU_PROVIDER_API_KEY=
++
++# --- VTU.ng aggregator (replaces VTU_PROVIDER_BASE_URL / VTU_PROVIDER_API_KEY, which no code reads) ---
++# >>> INPUT REQUIRED: secret key from VTU.ng Developer tab. vtu_sk_test_… => sandbox, vtu_sk_live_… => live.
++# Scopes: bills:read, bills:write, transactions:read, wallet:read. NEVER commit a real key.
++VTU_NG_API_KEY=
++# Optional. If set it must match the key's environment (https://sandbox.vtu.ng/v1 or https://api.vtu.ng/v1).
++VTU_NG_BASE_URL=
++VTU_NG_TIMEOUT_MS=20000
++# >>> INPUT REQUIRED: webhook signing secret shown when you register the endpoint in the VTU.ng Developer tab.
++VTU_WEBHOOK_SECRET=
++# >>> INPUT REQUIRED (business decision): vendor discount vs face/catalogue price, in basis points (0 = no discount).
++VTU_AIRTIME_WHOLESALE_DISCOUNT_BPS=0
++VTU_DATA_WHOLESALE_DISCOUNT_BPS=0
++# >>> INPUT REQUIRED: confirm the provider's real airtime min/max (naira).
++VTU_AIRTIME_MIN_NAIRA=50
++VTU_AIRTIME_MAX_NAIRA=50000
++# Reconciliation job
++VTU_RECONCILE_ENABLED=true
++VTU_RECONCILE_INTERVAL_MS=60000
++VTU_RECONCILE_MIN_AGE_SECONDS=120
++VTU_RECONCILE_DELAY_MS=1000
+diff --git a/apps/api/jest.config.js b/apps/api/jest.config.js
+new file mode 100644
+index 0000000..65349e9
+--- /dev/null
++++ b/apps/api/jest.config.js
+@@ -0,0 +1,7 @@
++/** Unit tests for modules that do not need a generated Prisma client or a database. */
++module.exports = {
++  preset: 'ts-jest',
++  testEnvironment: 'node',
++  rootDir: 'src',
++  testRegex: '.*\\.spec\\.ts$',
++};
+diff --git a/apps/api/package.json b/apps/api/package.json
+index 2544cee..3194b78 100644
+--- a/apps/api/package.json
++++ b/apps/api/package.json
+@@ -4,7 +4,8 @@
+   "private": true,
+   "scripts": {
+     "start:dev": "nest start --watch",
+-    "build": "nest build"
++    "build": "nest build",
++    "test": "jest"
+   },
+   "dependencies": {
+     "@nestjs/common": "^10.4.0",
+@@ -22,8 +23,11 @@
+   "devDependencies": {
+     "@nestjs/cli": "^10.4.0",
+     "@types/express": "^5.0.6",
++    "@types/jest": "^29.5.14",
+     "@types/node": "^22.0.0",
+     "@types/nodemailer": "^8.0.2",
++    "jest": "^29.7.0",
++    "ts-jest": "^29.4.15",
+     "typescript": "^5.6.0"
+   }
+ }
+diff --git a/apps/api/src/aggregators/aggregator.types.ts b/apps/api/src/aggregators/aggregator.types.ts
+new file mode 100644
+index 0000000..d24a9df
+--- /dev/null
++++ b/apps/api/src/aggregators/aggregator.types.ts
+@@ -0,0 +1,103 @@
++import { ProviderOutcome } from '../wallets/vtu-transaction-status';
++
++export type NetworkCode = 'MTN' | 'GLO' | 'AIRTEL' | 'NINEMOBILE';
++export const NETWORKS: readonly NetworkCode[] = ['MTN', 'GLO', 'AIRTEL', 'NINEMOBILE'];
++
++export type AggregatorService = 'airtime' | 'data';
++
++export interface AirtimePurchaseRequest {
++  /** Our own UUID, sent as the provider Idempotency-Key. */
++  providerRequestId: string;
++  network: NetworkCode;
++  phone: string;
++  amountKobo: number;
++}
++
++export interface DataPurchaseRequest {
++  providerRequestId: string;
++  network: NetworkCode;
++  phone: string;
++  planCode: string;
++}
++
++export interface DataPlan {
++  code: string;
++  network: NetworkCode;
++  name: string;
++  /** Provider price in kobo (converted from the provider's major units). */
++  priceKobo: number;
++  validity?: string;
++}
++
++/** A transaction as reported by the provider, normalised. */
++export interface ProviderTransaction {
++  outcome: ProviderOutcome;
++  providerReference: string;
++  providerTransactionId?: string;
++  idempotencyKey?: string;
++  /** Raw (non-sensitive) provider object for audit storage. */
++  raw: Record<string, unknown>;
++}
++
++export type LookupResult =
++  | { kind: 'found'; transaction: ProviderTransaction }
++  /** HTTP 404 for the idempotency key. In LIVE only, this means "never created". */
++  | { kind: 'not_found' };
++
++export interface VtuAggregator {
++  readonly name: string;
++  readonly environment: 'sandbox' | 'live';
++  /** Throws ProviderContractNotConfiguredError / ProviderConfigError BEFORE any money moves. */
++  assertReady(service: AggregatorService): void;
++  listDataPlans(network: NetworkCode): Promise<DataPlan[]>;
++  purchaseAirtime(req: AirtimePurchaseRequest): Promise<ProviderTransaction>;
++  purchaseData(req: DataPurchaseRequest): Promise<ProviderTransaction>;
++  findByRequestId(providerRequestId: string): Promise<LookupResult>;
++  getBalanceKobo(): Promise<number>;
++}
++
++export const AGGREGATOR = Symbol('VTU_AGGREGATOR');
++
++/** Misconfiguration (missing key, env mismatch). Nothing was sent. */
++export class ProviderConfigError extends Error {
++  constructor(message: string) {
++    super(message);
++    this.name = 'ProviderConfigError';
++  }
++}
++
++/** A part of the VTU.ng contract that has not been filled in yet (see vtu-ng.contract.ts). */
++export class ProviderContractNotConfiguredError extends Error {
++  constructor(public readonly item: string) {
++    super(`VTU.ng contract item not configured: ${item}. See apps/api/src/aggregators/vtu-ng.contract.ts`);
++    this.name = 'ProviderContractNotConfiguredError';
++  }
++}
++
++/**
++ * The provider DEFINITELY did not create the transaction (documented structured 4xx error).
++ * Safe to fail locally and reverse the debit.
++ */
++export class ProviderRejectedError extends Error {
++  constructor(
++    public readonly httpStatus: number,
++    public readonly code: string,
++    message: string,
++    /** True for credential/scope/IP/env problems: our fault, alert operators. */
++    public readonly operational: boolean,
++  ) {
++    super(message);
++    this.name = 'ProviderRejectedError';
++  }
++}
++
++/**
++ * Outcome UNKNOWN: timeout, network error, 5xx, 429, 409 in-progress, unparseable body.
++ * Never refund on this. Reconcile via findByRequestId().
++ */
++export class ProviderAmbiguousError extends Error {
++  constructor(message: string, public readonly cause?: unknown) {
++    super(message);
++    this.name = 'ProviderAmbiguousError';
++  }
++}
+diff --git a/apps/api/src/aggregators/aggregators.module.ts b/apps/api/src/aggregators/aggregators.module.ts
+new file mode 100644
+index 0000000..420bcb9
+--- /dev/null
++++ b/apps/api/src/aggregators/aggregators.module.ts
+@@ -0,0 +1,10 @@
++import { Module } from '@nestjs/common';
++import { AGGREGATOR } from './aggregator.types';
++import { VtuNgHttpClient } from './vtu-ng.http-client';
++import { VtuNgProvider } from './vtu-ng.provider';
++
++@Module({
++  providers: [VtuNgHttpClient, VtuNgProvider, { provide: AGGREGATOR, useExisting: VtuNgProvider }],
++  exports: [AGGREGATOR],
++})
++export class AggregatorsModule {}
+diff --git a/apps/api/src/aggregators/vtu-ng.contract.ts b/apps/api/src/aggregators/vtu-ng.contract.ts
+new file mode 100644
+index 0000000..59a5c39
+--- /dev/null
++++ b/apps/api/src/aggregators/vtu-ng.contract.ts
+@@ -0,0 +1,106 @@
++/**
++ * ============================================================================
++ *  VTU.ng CONTRACT — THE ONLY FILE WHERE UNDOCUMENTED PROVIDER DETAILS LIVE
++ * ============================================================================
++ * Everything marked  >>> INPUT REQUIRED  must be filled from the VTU.ng
++ * interactive API Reference. Until it is, the purchase endpoints refuse to run
++ * (assertReady() throws BEFORE any wallet debit), so nothing can be half-sent.
++ *
++ * Items marked  ASSUMPTION  are best guesses that fail SAFE (an unparseable
++ * response is treated as an unknown outcome and reconciled, never as success).
++ * Please confirm them against the real API Reference.
++ */
++import {
++  AirtimePurchaseRequest,
++  DataPlan,
++  DataPurchaseRequest,
++  NetworkCode,
++  ProviderContractNotConfiguredError,
++} from './aggregator.types';
++
++export const VTU_NG_CONTRACT = {
++  paths: {
++    /** Documented: POST /v1/bills/airtime */
++    airtime: '/bills/airtime',
++    /** >>> INPUT REQUIRED (1): path of the data purchase endpoint, e.g. '/bills/data'. Not in the docs we were given. */
++    dataPurchase: null as string | null,
++    /** Documented: GET /v1/bills/data-plans?network=mtn */
++    dataPlans: '/bills/data-plans',
++    /** Documented: GET /v1/transactions/{reference-or-idempotency-key}?type=bill_payment */
++    transactions: '/transactions',
++    /** Documented: GET /v1/wallet */
++    wallet: '/wallet',
++  },
++
++  /**
++   * >>> INPUT REQUIRED (2): the provider's network identifier ("slug") for each network.
++   * Docs only show 'mtn' in an example. Get the others from GET /v1/bills/catalog.
++   */
++  networkSlug: {
++    MTN: 'mtn',
++    GLO: null,
++    AIRTEL: null,
++    NINEMOBILE: null,
++  } as Record<NetworkCode, string | null>,
++
++  /**
++   * >>> INPUT REQUIRED (3): the JSON body for POST /bills/airtime.
++   * Field names are NOT in the docs. Use `networkSlugFor(req.network)`.
++   * NOTE: the API uses MAJOR units (naira). Use `toMajor(req.amountKobo)`.
++   *
++   * Example SHAPE (field names are placeholders — replace with the real ones):
++   *   return { <network field>: networkSlugFor(req.network), <phone field>: req.phone, <amount field>: toMajor(req.amountKobo) };
++   */
++  buildAirtimeBody(_req: AirtimePurchaseRequest): Record<string, unknown> {
++    throw new ProviderContractNotConfiguredError('airtime request body (buildAirtimeBody)');
++  },
++
++  /** >>> INPUT REQUIRED (4): JSON body for the data purchase endpoint (plan code field name, etc.). */
++  buildDataBody(_req: DataPurchaseRequest): Record<string, unknown> {
++    throw new ProviderContractNotConfiguredError('data request body (buildDataBody)');
++  },
++
++  /**
++   * >>> INPUT REQUIRED (5): turn the GET /bills/data-plans response into DataPlan[].
++   * Needs the real field names for plan code / name / price / validity.
++   * Convert price to KOBO with toKobo(). Reject (throw) anything that does not match.
++   */
++  parseDataPlans(_body: unknown, _network: NetworkCode): DataPlan[] {
++    throw new ProviderContractNotConfiguredError('data plan catalogue parsing (parseDataPlans)');
++  },
++};
++
++export function networkSlugFor(network: NetworkCode): string {
++  const slug = VTU_NG_CONTRACT.networkSlug[network];
++  if (!slug) throw new ProviderContractNotConfiguredError(`network slug for ${network}`);
++  return slug;
++}
++
++export const toMajor = (kobo: number): number => kobo / 100;
++export const toKobo = (major: number): number => Math.round(major * 100);
++
++/** Which services are fully specified. Used by assertReady(). */
++export function contractGaps(service: 'airtime' | 'data'): string[] {
++  const gaps: string[] = [];
++  const probe = (label: string, fn: () => unknown) => {
++    try {
++      fn();
++    } catch (e) {
++      if (e instanceof ProviderContractNotConfiguredError) gaps.push(label);
++      // any other error means the builder is implemented but rejected our dummy input: that's fine
++    }
++  };
++  if (service === 'airtime') {
++    probe('airtime request body', () =>
++      VTU_NG_CONTRACT.buildAirtimeBody({ providerRequestId: 'probe', network: 'MTN', phone: '08000000000', amountKobo: 10000 }),
++    );
++    if (!VTU_NG_CONTRACT.networkSlug.MTN) gaps.push('network slugs');
++  } else {
++    if (!VTU_NG_CONTRACT.paths.dataPurchase) gaps.push('data purchase path');
++    probe('data request body', () =>
++      VTU_NG_CONTRACT.buildDataBody({ providerRequestId: 'probe', network: 'MTN', phone: '08000000000', planCode: 'probe' }),
++    );
++    probe('data plan parsing', () => VTU_NG_CONTRACT.parseDataPlans({}, 'MTN'));
++  }
++  return gaps;
++}
+diff --git a/apps/api/src/aggregators/vtu-ng.http-client.spec.ts b/apps/api/src/aggregators/vtu-ng.http-client.spec.ts
+new file mode 100644
+index 0000000..0257ca3
+--- /dev/null
++++ b/apps/api/src/aggregators/vtu-ng.http-client.spec.ts
+@@ -0,0 +1,107 @@
++import { ConfigService } from '@nestjs/config';
++import { VtuNgHttpClient } from './vtu-ng.http-client';
++import { ProviderAmbiguousError, ProviderConfigError, ProviderRejectedError } from './aggregator.types';
++
++const client = (env: Record<string, string> = { VTU_NG_API_KEY: 'vtu_sk_test_abc' }) =>
++  new VtuNgHttpClient({ get: (k: string) => env[k] } as unknown as ConfigService);
++
++const mockFetch = (impl: (url: any, init: any) => Promise<Response>) => {
++  (global as any).fetch = jest.fn(impl);
++  return (global as any).fetch as jest.Mock;
++};
++const json = (status: number, body: unknown, headers: Record<string, string> = {}) =>
++  new Response(JSON.stringify(body), { status, headers });
++
++afterEach(() => jest.restoreAllMocks());
++
++describe('config safety', () => {
++  it('requires a secret key and infers environment from its prefix', () => {
++    expect(() => client({}).assertConfigured()).toThrow(ProviderConfigError);
++    expect(() => client({ VTU_NG_API_KEY: 'vtu_pk_test_x' }).assertConfigured()).toThrow(ProviderConfigError);
++    expect(client().environment).toBe('sandbox');
++    expect(client({ VTU_NG_API_KEY: 'vtu_sk_live_x' }).environment).toBe('live');
++  });
++
++  it('rejects a base URL that mismatches the key environment or is not https', () => {
++    expect(() => client({ VTU_NG_API_KEY: 'vtu_sk_test_x', VTU_NG_BASE_URL: 'https://api.vtu.ng/v1' }).assertConfigured()).toThrow(ProviderConfigError);
++    expect(() => client({ VTU_NG_API_KEY: 'vtu_sk_test_x', VTU_NG_BASE_URL: 'http://sandbox.vtu.ng/v1' }).assertConfigured()).toThrow(ProviderConfigError);
++  });
++});
++
++describe('request building', () => {
++  it('sends bearer auth + Idempotency-Key to the sandbox host and refuses redirects', async () => {
++    const f = mockFetch(async () => json(201, { ok: true }));
++    await client().request('POST', '/bills/airtime', { body: { a: 1 }, idempotencyKey: 'key-123' });
++    const [url, init] = f.mock.calls[0];
++    expect(String(url)).toBe('https://sandbox.vtu.ng/v1/bills/airtime');
++    expect(init.headers.Authorization).toBe('Bearer vtu_sk_test_abc');
++    expect(init.headers['Idempotency-Key']).toBe('key-123');
++    expect(init.redirect).toBe('error');
++  });
++});
++
++describe('outcome classification (the money-critical part)', () => {
++  it('timeout => AMBIGUOUS (never a rejection)', async () => {
++    mockFetch(async () => { const e: any = new Error('aborted'); e.name = 'AbortError'; throw e; });
++    await expect(client().request('POST', '/x')).rejects.toBeInstanceOf(ProviderAmbiguousError);
++  });
++
++  it('connection error => AMBIGUOUS', async () => {
++    mockFetch(async () => { throw new TypeError('fetch failed'); });
++    await expect(client().request('POST', '/x')).rejects.toBeInstanceOf(ProviderAmbiguousError);
++  });
++
++  it('5xx, 429 and 409 in-progress => AMBIGUOUS', async () => {
++    for (const status of [500, 502, 503, 429, 409]) {
++      mockFetch(async () => json(status, { error: { code: 'whatever' } }));
++      await expect(client().request('POST', '/x')).rejects.toBeInstanceOf(ProviderAmbiguousError);
++    }
++  });
++
++  it('2xx with invalid JSON => AMBIGUOUS (never success)', async () => {
++    mockFetch(async () => new Response('<html>ok</html>', { status: 201 }));
++    await expect(client().request('POST', '/x')).rejects.toBeInstanceOf(ProviderAmbiguousError);
++  });
++
++  it('documented structured 4xx => REJECTED, with operational flag for credential problems', async () => {
++    mockFetch(async () => json(422, { error: { code: 'insufficient_funds', message: 'low' } }));
++    const e1: any = await client().request('POST', '/x').catch((e) => e);
++    expect(e1).toBeInstanceOf(ProviderRejectedError);
++    expect(e1.code).toBe('insufficient_funds');
++    expect(e1.operational).toBe(false);
++
++    mockFetch(async () => json(403, { error: { code: 'invalid_scope', message: 'no' } }));
++    const e2: any = await client().request('POST', '/x').catch((e) => e);
++    expect(e2).toBeInstanceOf(ProviderRejectedError);
++    expect(e2.operational).toBe(true);
++  });
++
++  it('unstructured 4xx (e.g. proxy page) => AMBIGUOUS, because we cannot prove the provider never saw it', async () => {
++    mockFetch(async () => new Response('Forbidden', { status: 403 }));
++    await expect(client().request('POST', '/x')).rejects.toBeInstanceOf(ProviderAmbiguousError);
++  });
++
++  it('GET 404 is returned to the caller (meaning depends on environment), not thrown', async () => {
++    mockFetch(async () => json(404, { error: { code: 'not_found' } }));
++    await expect(client().request('GET', '/transactions/k')).resolves.toMatchObject({ status: 404 });
++  });
++
++  it('exposes Idempotency-Replayed', async () => {
++    mockFetch(async () => json(201, { a: 1 }, { 'Idempotency-Replayed': 'true' }));
++    await expect(client().request('POST', '/x')).resolves.toMatchObject({ replayed: true });
++  });
++
++  it('never logs the API key', async () => {
++    const logs: string[] = [];
++    const { Logger } = require('@nestjs/common');
++    jest.spyOn(Logger.prototype, 'log').mockImplementation((m: any) => void logs.push(String(m)));
++    jest.spyOn(Logger.prototype, 'warn').mockImplementation((m: any) => void logs.push(String(m)));
++    mockFetch(async () => json(201, { ok: 1 }));
++    await client().request('POST', '/bills/airtime', { body: { phone: '08012345678' }, idempotencyKey: 'k' });
++    mockFetch(async () => { throw new Error('x'); });
++    await client().request('POST', '/bills/airtime', { body: { phone: '08012345678' } }).catch(() => undefined);
++    const all = logs.join('\n');
++    expect(all).not.toMatch(/vtu_sk_/);
++    expect(all).not.toMatch(/08012345678/);
++  });
++});
+diff --git a/apps/api/src/aggregators/vtu-ng.http-client.ts b/apps/api/src/aggregators/vtu-ng.http-client.ts
+new file mode 100644
+index 0000000..a937ce1
+--- /dev/null
++++ b/apps/api/src/aggregators/vtu-ng.http-client.ts
+@@ -0,0 +1,154 @@
++import { Injectable, Logger } from '@nestjs/common';
++import { ConfigService } from '@nestjs/config';
++import { ProviderAmbiguousError, ProviderConfigError, ProviderRejectedError } from './aggregator.types';
++
++export interface HttpResult {
++  status: number;
++  body: unknown;
++  replayed: boolean;
++}
++
++const LIVE_URL = 'https://api.vtu.ng/v1';
++const SANDBOX_URL = 'https://sandbox.vtu.ng/v1';
++
++/** Documented definitive-rejection codes: the request never created a transaction. */
++const OPERATIONAL_CODES = new Set([
++  'authentication_required', 'authentication_failed', 'https_required', 'environment_mismatch',
++  'ip_not_whitelisted', 'invalid_scope', 'secret_key_required', 'account_suspended',
++  'account_deactivated', 'kyc_tier_insufficient', 'kyb_verification_required',
++]);
++
++@Injectable()
++export class VtuNgHttpClient {
++  private readonly logger = new Logger(VtuNgHttpClient.name);
++
++  constructor(private readonly config: ConfigService) {}
++
++  get environment(): 'sandbox' | 'live' {
++    const key = this.apiKey();
++    if (key.startsWith('vtu_sk_test_')) return 'sandbox';
++    if (key.startsWith('vtu_sk_live_')) return 'live';
++    throw new ProviderConfigError('VTU_NG_API_KEY must be a secret key (vtu_sk_test_… or vtu_sk_live_…).');
++  }
++
++  /** Throws ProviderConfigError if the client cannot be used. Sends nothing. */
++  assertConfigured(): void {
++    this.baseUrl();
++  }
++
++  private apiKey(): string {
++    const key = this.config.get<string>('VTU_NG_API_KEY')?.trim();
++    if (!key) throw new ProviderConfigError('VTU_NG_API_KEY is not set.');
++    return key;
++  }
++
++  private baseUrl(): string {
++    const env = this.environment;
++    const expected = env === 'live' ? LIVE_URL : SANDBOX_URL;
++    const configured = this.config.get<string>('VTU_NG_BASE_URL')?.trim().replace(/\/+$/, '');
++    if (!configured) return expected;
++    if (!configured.startsWith('https://')) throw new ProviderConfigError('VTU_NG_BASE_URL must use HTTPS.');
++    if (configured !== expected) {
++      throw new ProviderConfigError(`VTU_NG_BASE_URL does not match the key environment (${env}); expected ${expected}.`);
++    }
++    return configured;
++  }
++
++  private timeoutMs(): number {
++    const n = Number(this.config.get<string>('VTU_NG_TIMEOUT_MS') ?? 20000);
++    return Number.isFinite(n) && n >= 1000 ? n : 20000;
++  }
++
++  /**
++   * Error contract:
++   *  - ProviderConfigError     nothing sent
++   *  - ProviderRejectedError   documented structured 4xx error => provider did NOT create the transaction
++   *  - ProviderAmbiguousError  anything uncertain (timeout, network, 5xx, 429, 409, bad body)
++   *  - returns HttpResult for 2xx and for 404 (callers decide what 404 means)
++   */
++  async request(
++    method: 'GET' | 'POST',
++    path: string,
++    opts: { body?: unknown; idempotencyKey?: string; query?: Record<string, string> } = {},
++  ): Promise<HttpResult> {
++    const base = this.baseUrl();
++    const url = new URL(base + path);
++    for (const [k, v] of Object.entries(opts.query ?? {})) url.searchParams.set(k, v);
++
++    const headers: Record<string, string> = {
++      Authorization: `Bearer ${this.apiKey()}`,
++      Accept: 'application/json',
++    };
++    if (opts.body !== undefined) headers['Content-Type'] = 'application/json';
++    if (opts.idempotencyKey) headers['Idempotency-Key'] = opts.idempotencyKey;
++
++    const controller = new AbortController();
++    const timer = setTimeout(() => controller.abort(), this.timeoutMs());
++
++    let res: Response;
++    try {
++      res = await fetch(url, {
++        method,
++        headers,
++        body: opts.body !== undefined ? JSON.stringify(opts.body) : undefined,
++        signal: controller.signal,
++        redirect: 'error', // never forward the bearer token to a redirect target
++      });
++    } catch (error: any) {
++      // Log path + failure class only: no headers, no body, no recipient data.
++      this.logger.warn(`VTU.ng ${method} ${path} no response (${error?.name ?? 'error'})`);
++      throw new ProviderAmbiguousError(
++        error?.name === 'AbortError' ? 'Provider request timed out.' : 'Provider connection error.',
++        error,
++      );
++    } finally {
++      clearTimeout(timer);
++    }
++
++    let text: string;
++    try {
++      text = await res.text();
++    } catch (error) {
++      throw new ProviderAmbiguousError('Provider response could not be read.', error);
++    }
++
++    let body: unknown = undefined;
++    let parsed = false;
++    if (text) {
++      try {
++        body = JSON.parse(text);
++        parsed = true;
++      } catch {
++        parsed = false;
++      }
++    }
++
++    this.logger.log(`VTU.ng ${method} ${path} -> ${res.status}`);
++
++    if (res.status >= 200 && res.status < 300) {
++      if (!parsed) throw new ProviderAmbiguousError('Provider returned a non-JSON success response.');
++      return { status: res.status, body, replayed: res.headers.get('idempotency-replayed') === 'true' };
++    }
++
++    if (res.status === 404 && method === 'GET') {
++      return { status: 404, body, replayed: false };
++    }
++
++    const err = (body as any)?.error;
++    const code: unknown = err?.code;
++
++    // 409 in-progress, 429 and 5xx: outcome unknown => reconcile.
++    if (res.status === 409 || res.status === 429 || res.status >= 500) {
++      throw new ProviderAmbiguousError(`Provider responded ${res.status}${typeof code === 'string' ? ` (${code})` : ''}.`);
++    }
++
++    // Definitive rejection ONLY when the body has the documented structured error shape.
++    if (res.status >= 400 && res.status < 500 && typeof code === 'string' && code) {
++      const message = typeof err?.message === 'string' ? err.message : 'Provider rejected the request.';
++      throw new ProviderRejectedError(res.status, code, message, OPERATIONAL_CODES.has(code));
++    }
++
++    // Unstructured 4xx (e.g. a proxy page): cannot prove the provider never saw it.
++    throw new ProviderAmbiguousError(`Provider responded ${res.status} without a structured error.`);
++  }
++}
+diff --git a/apps/api/src/aggregators/vtu-ng.provider.spec.ts b/apps/api/src/aggregators/vtu-ng.provider.spec.ts
+new file mode 100644
+index 0000000..435ae7e
+--- /dev/null
++++ b/apps/api/src/aggregators/vtu-ng.provider.spec.ts
+@@ -0,0 +1,72 @@
++import { ConfigService } from '@nestjs/config';
++import { VtuNgHttpClient } from './vtu-ng.http-client';
++import { parseTransactionObject, VtuNgProvider } from './vtu-ng.provider';
++import { ProviderAmbiguousError, ProviderContractNotConfiguredError } from './aggregator.types';
++
++const provider = (env = { VTU_NG_API_KEY: 'vtu_sk_test_abc' } as Record<string, string>) =>
++  new VtuNgProvider(new VtuNgHttpClient({ get: (k: string) => env[k] } as unknown as ConfigService));
++
++describe('parseTransactionObject', () => {
++  const base = { reference: 'BILL1', id: 'uuid-1', idempotency_key: 'k1', status: 'completed' };
++
++  it('maps every documented status', () => {
++    for (const s of ['processing', 'completed', 'failed', 'refunded', 'cancelled']) {
++      expect(parseTransactionObject({ ...base, status: s }).outcome).toBe(s);
++    }
++  });
++
++  it('accepts the object at top level, under transaction, or under data', () => {
++    expect(parseTransactionObject(base).providerReference).toBe('BILL1');
++    expect(parseTransactionObject({ transaction: base }).providerReference).toBe('BILL1');
++    expect(parseTransactionObject({ data: base }).providerReference).toBe('BILL1');
++  });
++
++  it('HTTP 200 alone is never success: unknown/missing status => ambiguous', () => {
++    expect(() => parseTransactionObject({ reference: 'B', status: 'success' })).toThrow(ProviderAmbiguousError);
++    expect(() => parseTransactionObject({ reference: 'B' })).toThrow(ProviderAmbiguousError);
++    expect(() => parseTransactionObject({ status: 'completed' })).toThrow(ProviderAmbiguousError);
++    expect(() => parseTransactionObject({})).toThrow(ProviderAmbiguousError);
++    expect(() => parseTransactionObject(null)).toThrow(ProviderAmbiguousError);
++    expect(() => parseTransactionObject('ok')).toThrow(ProviderAmbiguousError);
++  });
++
++  it('strips token/pin-like fields before persistence', () => {
++    const t = parseTransactionObject({ ...base, token: '1234-5678', pin: '1', electricity_token: 'x', description: 'ok' });
++    expect(t.raw).toHaveProperty('description');
++    expect(Object.keys(t.raw).join()).not.toMatch(/token|pin/);
++  });
++});
++
++describe('readiness gating (nothing is debited until the contract is filled in)', () => {
++  it('refuses airtime/data while contract items are unfilled', () => {
++    const p = provider();
++    expect(() => p.assertReady('airtime')).toThrow(ProviderContractNotConfiguredError);
++    expect(() => p.assertReady('data')).toThrow(ProviderContractNotConfiguredError);
++  });
++
++  it('refuses without credentials', () => {
++    expect(() => provider({} as any).assertReady('airtime')).toThrow();
++  });
++
++  it('purchase methods also refuse, so no request can be sent', async () => {
++    (global as any).fetch = jest.fn();
++    await expect(
++      provider().purchaseAirtime({ providerRequestId: 'r', network: 'MTN', phone: '08012345678', amountKobo: 10000 }),
++    ).rejects.toBeInstanceOf(ProviderContractNotConfiguredError);
++    expect((global as any).fetch).not.toHaveBeenCalled();
++  });
++});
++
++describe('findByRequestId', () => {
++  it('404 => not_found; found => normalised outcome; uses the documented URL', async () => {
++    const f = jest.fn()
++      .mockResolvedValueOnce(new Response('{"error":{"code":"not_found"}}', { status: 404 }))
++      .mockResolvedValueOnce(new Response(JSON.stringify({ transaction: { reference: 'B', status: 'refunded' } }), { status: 200 }));
++    (global as any).fetch = f;
++    const p = provider();
++    await expect(p.findByRequestId('req-1')).resolves.toEqual({ kind: 'not_found' });
++    const found: any = await p.findByRequestId('req-1');
++    expect(found.transaction.outcome).toBe('refunded');
++    expect(String(f.mock.calls[0][0])).toBe('https://sandbox.vtu.ng/v1/transactions/req-1?type=bill_payment');
++  });
++});
+diff --git a/apps/api/src/aggregators/vtu-ng.provider.ts b/apps/api/src/aggregators/vtu-ng.provider.ts
+new file mode 100644
+index 0000000..0fc6370
+--- /dev/null
++++ b/apps/api/src/aggregators/vtu-ng.provider.ts
+@@ -0,0 +1,124 @@
++import { Injectable } from '@nestjs/common';
++import {
++  AggregatorService,
++  AirtimePurchaseRequest,
++  DataPlan,
++  DataPurchaseRequest,
++  LookupResult,
++  NetworkCode,
++  ProviderAmbiguousError,
++  ProviderContractNotConfiguredError,
++  ProviderTransaction,
++  VtuAggregator,
++} from './aggregator.types';
++import { contractGaps, networkSlugFor, toKobo, VTU_NG_CONTRACT } from './vtu-ng.contract';
++import { VtuNgHttpClient } from './vtu-ng.http-client';
++import { ProviderOutcome } from '../wallets/vtu-transaction-status';
++
++const STATUS_MAP: Record<string, ProviderOutcome> = {
++  processing: 'processing',
++  completed: 'completed',
++  failed: 'failed',
++  refunded: 'refunded',
++  cancelled: 'cancelled',
++};
++
++/**
++ * ASSUMPTION (confirm in API Reference): purchase / lookup responses contain the
++ * transaction object either at the top level, under `transaction`, or under `data`.
++ * The webhook documents the object shape (reference, idempotency_key, status, ...).
++ * If no candidate has a string `reference` AND a documented `status`, we throw
++ * ProviderAmbiguousError, so a surprising response can never be read as success.
++ */
++export function parseTransactionObject(body: unknown): ProviderTransaction {
++  const root = body as any;
++  const candidates = [root?.transaction, root?.data?.transaction, root?.data, root];
++  for (const c of candidates) {
++    if (
++      c && typeof c === 'object' &&
++      typeof c.reference === 'string' && c.reference &&
++      typeof c.status === 'string' && c.status.toLowerCase() in STATUS_MAP
++    ) {
++      return {
++        outcome: STATUS_MAP[c.status.toLowerCase()],
++        providerReference: c.reference,
++        providerTransactionId: typeof c.id === 'string' ? c.id : undefined,
++        idempotencyKey: typeof c.idempotency_key === 'string' ? c.idempotency_key : undefined,
++        raw: sanitiseRaw(c),
++      };
++    }
++  }
++  throw new ProviderAmbiguousError('Provider response did not match the expected transaction shape.');
++}
++
++/** Drop anything token-like before we persist the provider object. */
++function sanitiseRaw(obj: Record<string, unknown>): Record<string, unknown> {
++  const blocked = /token|pin|code|secret|password|authorization/i;
++  return Object.fromEntries(Object.entries(obj).filter(([k]) => !blocked.test(k)));
++}
++
++@Injectable()
++export class VtuNgProvider implements VtuAggregator {
++  readonly name = 'VTUNG';
++
++  constructor(private readonly http: VtuNgHttpClient) {}
++
++  get environment(): 'sandbox' | 'live' {
++    return this.http.environment;
++  }
++
++  assertReady(service: AggregatorService): void {
++    this.http.assertConfigured();
++    const gaps = contractGaps(service);
++    if (gaps.length) throw new ProviderContractNotConfiguredError(gaps.join(', '));
++  }
++
++  async listDataPlans(network: NetworkCode): Promise<DataPlan[]> {
++    this.assertReady('data');
++    const res = await this.http.request('GET', VTU_NG_CONTRACT.paths.dataPlans, {
++      query: { network: networkSlugFor(network) },
++    });
++    if (res.status === 404) throw new ProviderAmbiguousError('Data plan catalogue not found.');
++    return VTU_NG_CONTRACT.parseDataPlans(res.body, network);
++  }
++
++  async purchaseAirtime(req: AirtimePurchaseRequest): Promise<ProviderTransaction> {
++    this.assertReady('airtime');
++    const res = await this.http.request('POST', VTU_NG_CONTRACT.paths.airtime, {
++      body: VTU_NG_CONTRACT.buildAirtimeBody(req),
++      idempotencyKey: req.providerRequestId,
++    });
++    return parseTransactionObject(res.body);
++  }
++
++  async purchaseData(req: DataPurchaseRequest): Promise<ProviderTransaction> {
++    this.assertReady('data');
++    const path = VTU_NG_CONTRACT.paths.dataPurchase!;
++    const res = await this.http.request('POST', path, {
++      body: VTU_NG_CONTRACT.buildDataBody(req),
++      idempotencyKey: req.providerRequestId,
++    });
++    return parseTransactionObject(res.body);
++  }
++
++  /** Documented reconciliation call. 404 === never created (LIVE only; sandbox always 404s). */
++  async findByRequestId(providerRequestId: string): Promise<LookupResult> {
++    const res = await this.http.request(
++      'GET',
++      `${VTU_NG_CONTRACT.paths.transactions}/${encodeURIComponent(providerRequestId)}`,
++      { query: { type: 'bill_payment' } },
++    );
++    if (res.status === 404) return { kind: 'not_found' };
++    return { kind: 'found', transaction: parseTransactionObject(res.body) };
++  }
++
++  /** ASSUMPTION: balance (major units) is at body.balance or body.data.balance. Used for ops checks only. */
++  async getBalanceKobo(): Promise<number> {
++    const res = await this.http.request('GET', VTU_NG_CONTRACT.paths.wallet);
++    const b: any = res.body;
++    const raw = b?.balance ?? b?.data?.balance;
++    const n = typeof raw === 'number' ? raw : Number(raw);
++    if (!Number.isFinite(n)) throw new ProviderAmbiguousError('Wallet balance not found in response.');
++    return toKobo(n);
++  }
++}
+diff --git a/apps/api/src/app.module.ts b/apps/api/src/app.module.ts
+index 370dcd8..d8dcea8 100644
+--- a/apps/api/src/app.module.ts
++++ b/apps/api/src/app.module.ts
+@@ -6,10 +6,12 @@ import { VendorsModule } from './vendors/vendors.module';
+ import { AdminModule } from './admin/admin.module';
+ import { VendorAuthModule } from './vendor-auth/vendor-auth.module';
+ import { PaymentsModule } from './payments/payments.module';
++import { PurchasesModule } from './purchases/purchases.module';
+ 
+ @Module({
+   imports: [
+     WalletsModule,
++    PurchasesModule,
+     ConfigModule.forRoot({
+       isGlobal: true,
+       envFilePath: '../../.env',
+diff --git a/apps/api/src/purchases/dto/purchase.dto.ts b/apps/api/src/purchases/dto/purchase.dto.ts
+new file mode 100644
+index 0000000..7f073e8
+--- /dev/null
++++ b/apps/api/src/purchases/dto/purchase.dto.ts
+@@ -0,0 +1,56 @@
++import { Type } from 'class-transformer';
++import { IsIn, IsInt, IsOptional, IsString, Matches, Max, MaxLength, Min } from 'class-validator';
++import { NETWORKS, NetworkCode } from '../../aggregators/aggregator.types';
++
++const NG_PHONE = /^0[789][01]\d{8}$/;
++
++export class PurchaseAirtimeDto {
++  @IsIn(NETWORKS as unknown as string[])
++  network!: NetworkCode;
++
++  @Matches(NG_PHONE, { message: 'phone must be an 11-digit Nigerian mobile number.' })
++  phone!: string;
++
++  /** Whole naira. Min/max also enforced from env in the service. */
++  @Type(() => Number)
++  @IsInt()
++  @Min(1)
++  @Max(1_000_000)
++  amountNaira!: number;
++}
++
++export class PurchaseDataDto {
++  @IsIn(NETWORKS as unknown as string[])
++  network!: NetworkCode;
++
++  @Matches(NG_PHONE, { message: 'phone must be an 11-digit Nigerian mobile number.' })
++  phone!: string;
++
++  @IsString()
++  @MaxLength(100)
++  planCode!: string;
++}
++
++export class DataPlansQueryDto {
++  @IsIn(NETWORKS as unknown as string[])
++  network!: NetworkCode;
++}
++
++export class TransactionListQueryDto {
++  @IsOptional()
++  @Type(() => Number)
++  @IsInt()
++  @Min(1)
++  page = 1;
++
++  @IsOptional()
++  @Type(() => Number)
++  @IsInt()
++  @Min(1)
++  @Max(100)
++  limit = 20;
++
++  @IsOptional()
++  @IsIn(['PENDING', 'PROCESSING', 'SUCCESSFUL', 'FAILED', 'CANCELLED', 'REFUNDED', 'REQUIRES_RECONCILIATION'])
++  status?: string;
++}
+diff --git a/apps/api/src/purchases/pricing.spec.ts b/apps/api/src/purchases/pricing.spec.ts
+new file mode 100644
+index 0000000..d966089
+--- /dev/null
++++ b/apps/api/src/purchases/pricing.spec.ts
+@@ -0,0 +1,15 @@
++import { priceFromFace } from './pricing';
++
++describe('priceFromFace', () => {
++  it('defaults to face value, never below 1 kobo, integer kobo only', () => {
++    expect(priceFromFace(10000, 0)).toEqual({ wholesaleCostKobo: 10000, sellingPriceKobo: 10000 });
++    expect(priceFromFace(10000, 150)).toEqual({ wholesaleCostKobo: 9850, sellingPriceKobo: 10000 });
++    expect(Number.isInteger(priceFromFace(9999, 150).wholesaleCostKobo)).toBe(true);
++  });
++  it('rejects bad inputs and absurd discounts', () => {
++    expect(() => priceFromFace(0, 0)).toThrow();
++    expect(() => priceFromFace(1.5, 0)).toThrow();
++    expect(() => priceFromFace(10000, -1)).toThrow();
++    expect(() => priceFromFace(10000, 2001)).toThrow();
++  });
++});
+diff --git a/apps/api/src/purchases/pricing.ts b/apps/api/src/purchases/pricing.ts
+new file mode 100644
+index 0000000..53477cb
+--- /dev/null
++++ b/apps/api/src/purchases/pricing.ts
+@@ -0,0 +1,30 @@
++/**
++ * ============================================================================
++ *  PRICING POLICY  >>> INPUT REQUIRED (decision for you, not the provider)
++ * ============================================================================
++ * `wholesaleCostKobo` = what the VENDOR'S WALLET is debited.
++ * `sellingPriceKobo`  = what the vendor sells for (used for the vendor's profit report).
++ *
++ * Until you decide X-VTU's own margin, this uses face value / catalogue price with an
++ * optional discount in basis points, configured by env (default 0 = vendor pays full price):
++ *
++ *   VTU_AIRTIME_WHOLESALE_DISCOUNT_BPS   e.g. 150  => vendor pays 98.5% of face value
++ *   VTU_DATA_WHOLESALE_DISCOUNT_BPS
++ *
++ * SAFETY: do not set a discount larger than the discount VTU.ng actually gives X-VTU,
++ * or every sale loses money. Confirm what the provider debits per sale (the `amount` /
++ * `fee` / `net_amount` fields) before setting these.
++ */
++export interface Pricing {
++  wholesaleCostKobo: number;
++  sellingPriceKobo: number;
++}
++
++export function priceFromFace(faceKobo: number, discountBps: number): Pricing {
++  if (!Number.isSafeInteger(faceKobo) || faceKobo <= 0) throw new Error('Invalid face value.');
++  if (!Number.isInteger(discountBps) || discountBps < 0 || discountBps > 2000) {
++    throw new Error('Discount basis points must be an integer between 0 and 2000.');
++  }
++  const discount = Math.floor((faceKobo * discountBps) / 10000);
++  return { wholesaleCostKobo: faceKobo - discount, sellingPriceKobo: faceKobo };
++}
+diff --git a/apps/api/src/purchases/purchases.controller.ts b/apps/api/src/purchases/purchases.controller.ts
+new file mode 100644
+index 0000000..39a6cf6
+--- /dev/null
++++ b/apps/api/src/purchases/purchases.controller.ts
+@@ -0,0 +1,92 @@
++import {
++  BadRequestException,
++  Body,
++  Controller,
++  Get,
++  Headers,
++  HttpCode,
++  Param,
++  Post,
++  Query,
++  UseGuards,
++} from '@nestjs/common';
++import { CurrentVendor } from '../vendor-auth/current-vendor.decorator';
++import { VendorAuthGuard, VendorPrincipal } from '../vendor-auth/vendor-auth.guard';
++import { PurchasesService } from './purchases.service';
++import {
++  DataPlansQueryDto,
++  PurchaseAirtimeDto,
++  PurchaseDataDto,
++  TransactionListQueryDto,
++} from './dto/purchase.dto';
++import { NETWORKS } from '../aggregators/aggregator.types';
++
++const KEY_PATTERN = /^[A-Za-z0-9_-]{16,64}$/;
++
++function requireKey(header: string | undefined): string {
++  const key = header?.trim();
++  if (!key || !KEY_PATTERN.test(key)) {
++    throw new BadRequestException(
++      'An Idempotency-Key header (16–64 chars: letters, digits, - or _; a UUID is recommended) is required.',
++    );
++  }
++  return key;
++}
++
++@Controller('purchases')
++@UseGuards(VendorAuthGuard)
++export class PurchasesController {
++  constructor(private readonly purchases: PurchasesService) {}
++
++  @Post('airtime')
++  @HttpCode(201)
++  airtime(
++    @CurrentVendor() vendor: VendorPrincipal,
++    @Headers('idempotency-key') key: string | undefined,
++    @Body() dto: PurchaseAirtimeDto,
++  ) {
++    return this.purchases.purchaseAirtime(vendor.vendorId, requireKey(key), dto);
++  }
++
++  @Post('data')
++  @HttpCode(201)
++  data(
++    @CurrentVendor() vendor: VendorPrincipal,
++    @Headers('idempotency-key') key: string | undefined,
++    @Body() dto: PurchaseDataDto,
++  ) {
++    return this.purchases.purchaseData(vendor.vendorId, requireKey(key), dto);
++  }
++
++  @Get()
++  list(@CurrentVendor() vendor: VendorPrincipal, @Query() query: TransactionListQueryDto) {
++    return this.purchases.list(vendor.vendorId, query.page, query.limit, query.status);
++  }
++
++  @Get(':reference')
++  get(@CurrentVendor() vendor: VendorPrincipal, @Param('reference') reference: string) {
++    return this.purchases.getByReference(vendor.vendorId, reference);
++  }
++
++  @Post(':reference/verify')
++  @HttpCode(200)
++  verify(@CurrentVendor() vendor: VendorPrincipal, @Param('reference') reference: string) {
++    return this.purchases.verify(vendor.vendorId, reference);
++  }
++}
++
++@Controller('catalog')
++@UseGuards(VendorAuthGuard)
++export class CatalogController {
++  constructor(private readonly purchases: PurchasesService) {}
++
++  @Get('networks')
++  networks() {
++    return { networks: NETWORKS };
++  }
++
++  @Get('data-plans')
++  dataPlans(@Query() query: DataPlansQueryDto) {
++    return this.purchases.listDataPlans(query.network);
++  }
++}
+diff --git a/apps/api/src/purchases/purchases.module.ts b/apps/api/src/purchases/purchases.module.ts
+new file mode 100644
+index 0000000..31b2dbf
+--- /dev/null
++++ b/apps/api/src/purchases/purchases.module.ts
+@@ -0,0 +1,15 @@
++import { Module } from '@nestjs/common';
++import { PrismaService } from '../common/prisma.service';
++import { AggregatorsModule } from '../aggregators/aggregators.module';
++import { VendorAuthModule } from '../vendor-auth/vendor-auth.module';
++import { WalletsModule } from '../wallets/wallets.module';
++import { CatalogController, PurchasesController } from './purchases.controller';
++import { PurchasesService } from './purchases.service';
++import { ReconciliationService } from './reconciliation.service';
++
++@Module({
++  imports: [AggregatorsModule, WalletsModule, VendorAuthModule],
++  controllers: [PurchasesController, CatalogController],
++  providers: [PurchasesService, ReconciliationService, PrismaService],
++})
++export class PurchasesModule {}
+diff --git a/apps/api/src/purchases/purchases.service.ts b/apps/api/src/purchases/purchases.service.ts
+new file mode 100644
+index 0000000..6e3780d
+--- /dev/null
++++ b/apps/api/src/purchases/purchases.service.ts
+@@ -0,0 +1,336 @@
++import { randomBytes, randomUUID } from 'crypto';
++import {
++  Inject,
++  Injectable,
++  Logger,
++  NotFoundException,
++  ServiceUnavailableException,
++  BadRequestException,
++} from '@nestjs/common';
++import { ConfigService } from '@nestjs/config';
++import { PrismaService } from '../common/prisma.service';
++import {
++  AGGREGATOR,
++  NetworkCode,
++  ProviderAmbiguousError,
++  ProviderConfigError,
++  ProviderContractNotConfiguredError,
++  ProviderRejectedError,
++  ProviderTransaction,
++  VtuAggregator,
++} from '../aggregators/aggregator.types';
++import { WalletsService } from '../wallets/wallets.service';
++import { OPEN_STATUSES, VtuStatus } from '../wallets/vtu-transaction-status';
++import { Pricing, priceFromFace } from './pricing';
++import { PurchaseAirtimeDto, PurchaseDataDto } from './dto/purchase.dto';
++import { ReconciliationService } from './reconciliation.service';
++
++const FINAL_FOR_VENDOR: string[] = [VtuStatus.SUCCESSFUL, VtuStatus.FAILED, VtuStatus.REFUNDED];
++
++@Injectable()
++export class PurchasesService {
++  private readonly logger = new Logger(PurchasesService.name);
++
++  constructor(
++    private readonly prisma: PrismaService,
++    private readonly wallets: WalletsService,
++    private readonly config: ConfigService,
++    private readonly reconciliation: ReconciliationService,
++    @Inject(AGGREGATOR) private readonly provider: VtuAggregator,
++  ) {}
++
++  private int(key: string, fallback: number): number {
++    const n = Number(this.config.get<string>(key));
++    return Number.isInteger(n) && n >= 0 ? n : fallback;
++  }
++
++  // ------------------------------------------------------------------ catalog
++
++  async listDataPlans(network: NetworkCode) {
++    try {
++      const plans = await this.provider.listDataPlans(network);
++      const bps = this.int('VTU_DATA_WHOLESALE_DISCOUNT_BPS', 0);
++      return plans.map((p) => ({
++        code: p.code,
++        network: p.network,
++        name: p.name,
++        validity: p.validity,
++        priceNaira: priceFromFace(p.priceKobo, bps).sellingPriceKobo / 100,
++      }));
++    } catch (error) {
++      this.throwUnavailable(error);
++    }
++  }
++
++  // ---------------------------------------------------------------- purchases
++
++  async purchaseAirtime(vendorId: string, idempotencyKey: string, dto: PurchaseAirtimeDto) {
++    const min = this.int('VTU_AIRTIME_MIN_NAIRA', 50);
++    const max = this.int('VTU_AIRTIME_MAX_NAIRA', 50_000);
++    if (dto.amountNaira < min || dto.amountNaira > max) {
++      throw new BadRequestException(`Airtime amount must be between ₦${min} and ₦${max}.`);
++    }
++
++    const pricing = priceFromFace(
++      dto.amountNaira * 100,
++      this.int('VTU_AIRTIME_WHOLESALE_DISCOUNT_BPS', 0),
++    );
++
++    return this.execute({
++      vendorId,
++      idempotencyKey,
++      service: 'airtime',
++      network: dto.network,
++      phone: dto.phone,
++      productCode: null,
++      pricing,
++      call: (providerRequestId) =>
++        this.provider.purchaseAirtime({
++          providerRequestId,
++          network: dto.network,
++          phone: dto.phone,
++          amountKobo: dto.amountNaira * 100,
++        }),
++    });
++  }
++
++  async purchaseData(vendorId: string, idempotencyKey: string, dto: PurchaseDataDto) {
++    this.assertReadyOrUnavailable('data');
++
++    let plans;
++    try {
++      plans = await this.provider.listDataPlans(dto.network);
++    } catch (error) {
++      this.throwUnavailable(error);
++    }
++
++    const plan = plans.find((p) => p.code === dto.planCode);
++    if (!plan) throw new NotFoundException('Data plan not found.');
++
++    // Price comes from the provider catalogue on the server. The client never supplies it.
++    const pricing = priceFromFace(plan.priceKobo, this.int('VTU_DATA_WHOLESALE_DISCOUNT_BPS', 0));
++
++    return this.execute({
++      vendorId,
++      idempotencyKey,
++      service: 'data',
++      network: dto.network,
++      phone: dto.phone,
++      productCode: plan.code,
++      pricing,
++      call: (providerRequestId) =>
++        this.provider.purchaseData({
++          providerRequestId,
++          network: dto.network,
++          phone: dto.phone,
++          planCode: plan.code,
++        }),
++    });
++  }
++
++  private assertReadyOrUnavailable(service: 'airtime' | 'data') {
++    try {
++      this.provider.assertReady(service);
++    } catch (error) {
++      this.throwUnavailable(error);
++    }
++  }
++
++  private throwUnavailable(error: unknown): never {
++    if (error instanceof ProviderContractNotConfiguredError || error instanceof ProviderConfigError) {
++      this.logger.error(`Provider not ready: ${error.message}`);
++    } else {
++      this.logger.warn(`Provider unavailable: ${(error as any)?.message ?? error}`);
++    }
++    throw new ServiceUnavailableException('This service is temporarily unavailable. You have not been charged.');
++  }
++
++  private newReference(): string {
++    return `XV-${Date.now().toString(36).toUpperCase()}-${randomBytes(4).toString('hex').toUpperCase()}`;
++  }
++
++  private async execute(args: {
++    vendorId: string;
++    idempotencyKey: string;
++    service: 'airtime' | 'data';
++    network: NetworkCode;
++    phone: string;
++    productCode: string | null;
++    pricing: Pricing;
++    call: (providerRequestId: string) => Promise<ProviderTransaction>;
++  }) {
++    // 1. Refuse BEFORE any debit if the provider is not usable.
++    this.assertReadyOrUnavailable(args.service);
++
++    // 2. Debit wallet + create PENDING row atomically (idempotent per vendor + key).
++    const { transaction, duplicate } = await this.wallets.createPurchase({
++      vendorId: args.vendorId,
++      reference: this.newReference(),
++      idempotencyKey: args.idempotencyKey,
++      providerRequestId: randomUUID(),
++      serviceType: args.service,
++      network: args.network,
++      productCode: args.productCode,
++      recipient: args.phone,
++      wholesaleCostKobo: args.pricing.wholesaleCostKobo,
++      sellingPriceKobo: args.pricing.sellingPriceKobo,
++    });
++
++    // 3. A replay returns the existing state and NEVER calls the provider again.
++    if (duplicate) return { ...this.view(transaction), duplicate: true };
++
++    return { ...(await this.dispatch(transaction.id, transaction.providerRequestId!, args.call)), duplicate: false };
++  }
++
++  private async dispatch(
++    transactionId: string,
++    providerRequestId: string,
++    call: (providerRequestId: string) => Promise<ProviderTransaction>,
++  ) {
++    // Only the request that created the row gets here; markProcessing guards against the reconciler racing us.
++    const started = await this.wallets.markProcessing(transactionId);
++    if (!started) return this.view(await this.mustFind(transactionId));
++
++    let result: ProviderTransaction;
++
++    try {
++      result = await call(providerRequestId);
++    } catch (error: any) {
++      await this.handleCallError(transactionId, error);
++      return this.view(await this.mustFind(transactionId));
++    }
++
++    try {
++      await this.wallets.applyProviderOutcome({
++        match: { transactionId },
++        outcome: result.outcome,
++        source: 'SYNC_RESPONSE',
++        providerReference: result.providerReference,
++        providerResponse: result.raw,
++      });
++    } catch (error: any) {
++      // The provider answered but we could not record it. The purchase may have succeeded:
++      // NEVER refund; park it so webhook/reconciliation resolves it from the provider's truth.
++      this.logger.error(`Failed to record provider outcome for ${transactionId}: ${error?.message ?? error}`);
++      await this.wallets
++        .markRequiresReconciliation(transactionId, 'record_failed')
++        .catch((e) => this.logger.error(`Could not park ${transactionId}: ${e?.message ?? e}`));
++    }
++
++    return this.view(await this.mustFind(transactionId));
++  }
++
++  private async handleCallError(transactionId: string, error: any) {
++    // Definitively NOT created -> safe to fail and reverse.
++    const neverSent =
++      error instanceof ProviderRejectedError ||
++      error instanceof ProviderConfigError ||
++      error instanceof ProviderContractNotConfiguredError;
++
++    if (neverSent) {
++      if (error instanceof ProviderRejectedError && error.operational) {
++        this.logger.error(`OPERATIONAL provider rejection (${error.code}): check VTU.ng credentials/scopes/IP/float.`);
++      }
++      const code = error instanceof ProviderRejectedError ? error.code : 'provider_not_configured';
++      try {
++        await this.wallets.applyProviderOutcome({
++          match: { transactionId },
++          outcome: 'failed',
++          source: 'LOCAL_REJECTION',
++          failureReason: `provider_rejected:${code}`,
++        });
++      } catch (e: any) {
++        this.logger.error(`Could not reverse rejected purchase ${transactionId}: ${e?.message ?? e}`);
++        await this.wallets.markRequiresReconciliation(transactionId, 'reversal_failed').catch(() => undefined);
++      }
++      return;
++    }
++
++    // Timeout / network / 5xx / 429 / 409 / bad body / anything unexpected: OUTCOME UNKNOWN.
++    if (!(error instanceof ProviderAmbiguousError)) {
++      this.logger.error(`Unexpected error during provider call for ${transactionId}: ${error?.message ?? error}`);
++    }
++    await this.wallets
++      .markRequiresReconciliation(transactionId, error?.name ?? 'unknown')
++      .catch((e) => this.logger.error(`Could not park ${transactionId}: ${e?.message ?? e}`));
++  }
++
++  // -------------------------------------------------------------- read models
++
++  private async mustFind(id: string) {
++    const txn = await this.prisma.vtuTransaction.findUnique({ where: { id } });
++    if (!txn) throw new NotFoundException('Transaction not found.');
++    return txn;
++  }
++
++  view(t: {
++    reference: string;
++    serviceType: string;
++    network: string | null;
++    recipient: string;
++    sellingPriceKobo: number;
++    wholesaleCostKobo: number;
++    profitKobo: number;
++    status: string;
++    failureReason: string | null;
++    createdAt: Date;
++    completedAt: Date | null;
++    reversedAt: Date | null;
++  }) {
++    return {
++      reference: t.reference,
++      serviceType: t.serviceType,
++      network: t.network,
++      recipient: t.recipient,
++      amountNaira: t.sellingPriceKobo / 100,
++      chargedNaira: t.wholesaleCostKobo / 100,
++      profitNaira: t.profitKobo / 100,
++      status: t.status,
++      /** true only for SUCCESSFUL / FAILED / REFUNDED. PENDING, PROCESSING, REQUIRES_RECONCILIATION, CANCELLED are not final. */
++      final: FINAL_FOR_VENDOR.includes(t.status),
++      failureReason: t.failureReason,
++      createdAt: t.createdAt,
++      completedAt: t.completedAt,
++      reversedAt: t.reversedAt,
++    };
++  }
++
++  async getByReference(vendorId: string, reference: string) {
++    const txn = await this.prisma.vtuTransaction.findFirst({ where: { vendorId, reference } });
++    if (!txn) throw new NotFoundException('Transaction not found.');
++    return this.view(txn);
++  }
++
++  async list(vendorId: string, page = 1, limit = 20, status?: string) {
++    const where = { vendorId, ...(status ? { status } : {}) };
++    const [rows, total] = await this.prisma.$transaction([
++      this.prisma.vtuTransaction.findMany({
++        where,
++        orderBy: { createdAt: 'desc' },
++        skip: (page - 1) * limit,
++        take: limit,
++      }),
++      this.prisma.vtuTransaction.count({ where }),
++    ]);
++    return {
++      data: rows.map((r) => this.view(r)),
++      pagination: { page, limit, total, totalPages: Math.ceil(total / limit) },
++    };
++  }
++
++  /** Vendor-triggered re-check. Throttled to respect the provider's per-transaction polling limit. */
++  async verify(vendorId: string, reference: string) {
++    const txn = await this.prisma.vtuTransaction.findFirst({ where: { vendorId, reference } });
++    if (!txn) throw new NotFoundException('Transaction not found.');
++
++    const open = OPEN_STATUSES.includes(txn.status);
++    const checkedRecently = txn.lastVerifiedAt && Date.now() - txn.lastVerifiedAt.getTime() < 15_000;
++    const tooNew = Date.now() - txn.createdAt.getTime() < 20_000; // let an in-flight request finish
++
++    if (open && !checkedRecently && !tooNew) {
++      await this.reconciliation.reconcileOne(txn);
++      return this.view(await this.mustFind(txn.id));
++    }
++    return this.view(txn);
++  }
++}
+diff --git a/apps/api/src/purchases/reconciliation.service.ts b/apps/api/src/purchases/reconciliation.service.ts
+new file mode 100644
+index 0000000..57656fc
+--- /dev/null
++++ b/apps/api/src/purchases/reconciliation.service.ts
+@@ -0,0 +1,131 @@
++import { Inject, Injectable, Logger, OnModuleDestroy, OnModuleInit } from '@nestjs/common';
++import { ConfigService } from '@nestjs/config';
++import { PrismaService } from '../common/prisma.service';
++import { AGGREGATOR, VtuAggregator } from '../aggregators/aggregator.types';
++import { WalletsService } from '../wallets/wallets.service';
++import { OPEN_STATUSES } from '../wallets/vtu-transaction-status';
++
++type Txn = {
++  id: string;
++  providerRequestId: string | null;
++  createdAt: Date;
++  status: string;
++};
++
++@Injectable()
++export class ReconciliationService implements OnModuleInit, OnModuleDestroy {
++  private readonly logger = new Logger(ReconciliationService.name);
++  private timer?: NodeJS.Timeout;
++  private running = false;
++
++  constructor(
++    private readonly prisma: PrismaService,
++    private readonly wallets: WalletsService,
++    private readonly config: ConfigService,
++    @Inject(AGGREGATOR) private readonly provider: VtuAggregator,
++  ) {}
++
++  private num(key: string, fallback: number): number {
++    const n = Number(this.config.get<string>(key));
++    return Number.isFinite(n) && n > 0 ? n : fallback;
++  }
++
++  onModuleInit() {
++    if (this.config.get<string>('VTU_RECONCILE_ENABLED') === 'false') return;
++    const interval = this.num('VTU_RECONCILE_INTERVAL_MS', 60_000);
++    this.timer = setInterval(() => void this.runOnce(), interval);
++    this.timer.unref?.();
++  }
++
++  onModuleDestroy() {
++    if (this.timer) clearInterval(this.timer);
++  }
++
++  /** Seconds a transaction must exist before a provider 404 is trusted as "never created". Must exceed the HTTP timeout. */
++  get minAgeMs(): number {
++    return this.num('VTU_RECONCILE_MIN_AGE_SECONDS', 120) * 1000;
++  }
++
++  async runOnce(): Promise<number> {
++    if (this.running) return 0;
++    this.running = true;
++    let handled = 0;
++    try {
++      try {
++        this.provider.assertReady('airtime');
++      } catch {
++        return 0; // provider not configured yet: nothing can be reconciled
++      }
++
++      const now = Date.now();
++      const candidates = await this.prisma.vtuTransaction.findMany({
++        where: {
++          status: { in: [...OPEN_STATUSES] },
++          createdAt: { lte: new Date(now - this.minAgeMs) },
++          OR: [{ lastVerifiedAt: null }, { lastVerifiedAt: { lte: new Date(now - 30_000) } }],
++        },
++        orderBy: { createdAt: 'asc' },
++        take: 10,
++        select: { id: true, providerRequestId: true, createdAt: true, status: true },
++      });
++
++      for (const txn of candidates) {
++        await this.reconcileOne(txn).catch((e) =>
++          this.logger.error(`Reconcile ${txn.id} failed: ${e?.message ?? e}`),
++        );
++        handled++;
++        await new Promise((r) => setTimeout(r, this.num('VTU_RECONCILE_DELAY_MS', 1000)));
++      }
++    } finally {
++      this.running = false;
++    }
++    return handled;
++  }
++
++  /**
++   * Ask the provider what happened, by OUR providerRequestId (documented lookup by idempotency key).
++   *  - found     -> apply the provider's outcome (single atomic path)
++   *  - 404, LIVE -> documented as "never created": fail + reverse, but only after minAge
++   *  - 404, SANDBOX -> sandbox never persists transactions: learn nothing, never reverse
++   *  - any lookup error (429, timeout...) -> leave untouched, try again later
++   */
++  async reconcileOne(txn: Txn): Promise<void> {
++    if (!txn.providerRequestId) return;
++
++    let lookup;
++    try {
++      lookup = await this.provider.findByRequestId(txn.providerRequestId);
++    } catch (error: any) {
++      await this.wallets.touchVerified(txn.id, `lookup_failed:${error?.name ?? 'error'}`);
++      return;
++    }
++
++    if (lookup.kind === 'found') {
++      await this.wallets.applyProviderOutcome({
++        match: { transactionId: txn.id },
++        outcome: lookup.transaction.outcome,
++        source: 'RECONCILIATION',
++        providerReference: lookup.transaction.providerReference,
++        providerResponse: lookup.transaction.raw,
++      });
++      return;
++    }
++
++    if (this.provider.environment === 'sandbox') {
++      await this.wallets.touchVerified(txn.id, 'sandbox_lookup_404');
++      return;
++    }
++
++    if (Date.now() - txn.createdAt.getTime() < this.minAgeMs) {
++      await this.wallets.touchVerified(txn.id, 'not_found_too_recent');
++      return;
++    }
++
++    await this.wallets.applyProviderOutcome({
++      match: { transactionId: txn.id },
++      outcome: 'failed',
++      source: 'RECONCILIATION',
++      failureReason: 'provider_never_created',
++    });
++  }
++}
+diff --git a/apps/api/src/wallets/vtu-transaction-status.spec.ts b/apps/api/src/wallets/vtu-transaction-status.spec.ts
+new file mode 100644
+index 0000000..2303c20
+--- /dev/null
++++ b/apps/api/src/wallets/vtu-transaction-status.spec.ts
+@@ -0,0 +1,53 @@
++import { decideOutcome, ProviderOutcome } from './vtu-transaction-status';
++
++const d = (s: string, o: ProviderOutcome) => decideOutcome(s, o);
++
++describe('decideOutcome (money moves only on reverseDebit)', () => {
++  it('completed from any open state => SUCCESSFUL, no money movement', () => {
++    for (const s of ['PENDING', 'PROCESSING', 'REQUIRES_RECONCILIATION']) {
++      expect(d(s, 'completed')).toEqual({ action: 'set_status', to: 'SUCCESSFUL', reverseDebit: false });
++    }
++  });
++
++  it('failed/refunded from open states reverse the debit', () => {
++    for (const s of ['PENDING', 'PROCESSING', 'REQUIRES_RECONCILIATION']) {
++      expect(d(s, 'failed')).toEqual({ action: 'set_status', to: 'FAILED', reverseDebit: true });
++      expect(d(s, 'refunded')).toEqual({ action: 'set_status', to: 'REFUNDED', reverseDebit: true });
++    }
++  });
++
++  it('failed then refunded (documented sequence) ends REFUNDED; reversal is a ledger-level no-op', () => {
++    expect(d('FAILED', 'refunded')).toEqual({ action: 'set_status', to: 'REFUNDED', reverseDebit: true });
++  });
++
++  it('out of order: failed after refunded does not downgrade', () => {
++    expect(d('REFUNDED', 'failed')).toEqual({ action: 'noop' });
++    expect(d('REFUNDED', 'refunded')).toEqual({ action: 'noop' });
++  });
++
++  it('NEVER credits after SUCCESSFUL: refund/failed after success is a conflict for humans', () => {
++    expect(d('SUCCESSFUL', 'refunded').action).toBe('conflict');
++    expect(d('SUCCESSFUL', 'failed').action).toBe('conflict');
++    expect(d('SUCCESSFUL', 'cancelled').action).toBe('conflict');
++  });
++
++  it('completed after the debit was reversed is a conflict (not silently ignored)', () => {
++    for (const s of ['FAILED', 'REFUNDED', 'CANCELLED']) expect(d(s, 'completed').action).toBe('conflict');
++  });
++
++  it('duplicate completed is a noop', () => {
++    expect(d('SUCCESSFUL', 'completed')).toEqual({ action: 'noop' });
++  });
++
++  it('cancelled waits for refunded (no credit yet); refunded afterwards credits', () => {
++    expect(d('PROCESSING', 'cancelled')).toEqual({ action: 'set_status', to: 'CANCELLED', reverseDebit: false });
++    expect(d('CANCELLED', 'refunded')).toEqual({ action: 'set_status', to: 'REFUNDED', reverseDebit: true });
++  });
++
++  it('processing never moves a final state backwards', () => {
++    for (const s of ['SUCCESSFUL', 'FAILED', 'REFUNDED', 'CANCELLED', 'PROCESSING']) {
++      expect(d(s, 'processing')).toEqual({ action: 'noop' });
++    }
++    expect(d('REQUIRES_RECONCILIATION', 'processing').action).toBe('set_status');
++  });
++});
+diff --git a/apps/api/src/wallets/vtu-transaction-status.ts b/apps/api/src/wallets/vtu-transaction-status.ts
+new file mode 100644
+index 0000000..cd340ae
+--- /dev/null
++++ b/apps/api/src/wallets/vtu-transaction-status.ts
+@@ -0,0 +1,101 @@
++/**
++ * Internal VtuTransaction.status values. Stored as strings (no enum migration).
++ *
++ * PENDING                 debit + row created, provider not yet called
++ * PROCESSING              provider call started / provider accepted, awaiting final outcome
++ * SUCCESSFUL              provider confirmed `completed`
++ * FAILED                  provider confirmed failure (or definitively rejected the request); debit reversed
++ * CANCELLED               provider cancelled; waiting for `refunded`
++ * REFUNDED                provider refunded; debit reversed
++ * REQUIRES_RECONCILIATION outcome unknown (timeout etc.). NEVER auto-refunded until the provider is asked.
++ */
++export const VtuStatus = {
++  PENDING: 'PENDING',
++  PROCESSING: 'PROCESSING',
++  SUCCESSFUL: 'SUCCESSFUL',
++  FAILED: 'FAILED',
++  CANCELLED: 'CANCELLED',
++  REFUNDED: 'REFUNDED',
++  REQUIRES_RECONCILIATION: 'REQUIRES_RECONCILIATION',
++} as const;
++
++export type VtuStatusValue = (typeof VtuStatus)[keyof typeof VtuStatus];
++
++/** Provider outcomes, normalised from VTU.ng statuses (processing/completed/failed/refunded/cancelled). */
++export type ProviderOutcome =
++  | 'processing'
++  | 'completed'
++  | 'failed'
++  | 'refunded'
++  | 'cancelled';
++
++/** Statuses from which the provider outcome is still open. */
++export const OPEN_STATUSES: readonly string[] = [
++  VtuStatus.PENDING,
++  VtuStatus.PROCESSING,
++  VtuStatus.REQUIRES_RECONCILIATION,
++];
++
++export type OutcomeDecision =
++  | { action: 'noop' }
++  | { action: 'set_status'; to: VtuStatusValue; reverseDebit: boolean }
++  /** Provider says X but our books say something incompatible: never move money, flag for humans. */
++  | { action: 'conflict'; reason: string };
++
++/**
++ * Pure decision table. Money moves only on `reverseDebit: true`.
++ * - Never downgrades a final state, never auto-credits after SUCCESSFUL.
++ */
++export function decideOutcome(
++  current: string,
++  outcome: ProviderOutcome,
++): OutcomeDecision {
++  const open = OPEN_STATUSES.includes(current);
++
++  switch (outcome) {
++    case 'processing':
++      if (current === VtuStatus.PENDING || current === VtuStatus.REQUIRES_RECONCILIATION) {
++        return { action: 'set_status', to: VtuStatus.PROCESSING, reverseDebit: false };
++      }
++      return { action: 'noop' };
++
++    case 'completed':
++      if (open) return { action: 'set_status', to: VtuStatus.SUCCESSFUL, reverseDebit: false };
++      if (current === VtuStatus.SUCCESSFUL) return { action: 'noop' };
++      return {
++        action: 'conflict',
++        reason: `Provider reports completed but local status is ${current} (debit may already be reversed).`,
++      };
++
++    case 'failed':
++      if (open) return { action: 'set_status', to: VtuStatus.FAILED, reverseDebit: true };
++      if (current === VtuStatus.CANCELLED) {
++        return { action: 'set_status', to: VtuStatus.FAILED, reverseDebit: true };
++      }
++      if (current === VtuStatus.FAILED || current === VtuStatus.REFUNDED) return { action: 'noop' };
++      return {
++        action: 'conflict',
++        reason: `Provider reports failed but local status is ${current}.`,
++      };
++
++    case 'refunded':
++      if (open || current === VtuStatus.FAILED || current === VtuStatus.CANCELLED) {
++        return { action: 'set_status', to: VtuStatus.REFUNDED, reverseDebit: true };
++      }
++      if (current === VtuStatus.REFUNDED) return { action: 'noop' };
++      return {
++        action: 'conflict',
++        reason: `Provider reports refunded but local status is ${current}; no automatic wallet credit.`,
++      };
++
++    case 'cancelled':
++      if (open) return { action: 'set_status', to: VtuStatus.CANCELLED, reverseDebit: false };
++      if (current === VtuStatus.CANCELLED || current === VtuStatus.FAILED || current === VtuStatus.REFUNDED) {
++        return { action: 'noop' };
++      }
++      return {
++        action: 'conflict',
++        reason: `Provider reports cancelled but local status is ${current}.`,
++      };
++  }
++}
+diff --git a/apps/api/src/wallets/vtu-webhook.controller.ts b/apps/api/src/wallets/vtu-webhook.controller.ts
+index 1776922..27c6f2d 100644
+--- a/apps/api/src/wallets/vtu-webhook.controller.ts
++++ b/apps/api/src/wallets/vtu-webhook.controller.ts
+@@ -117,15 +117,21 @@ export class VtuWebhookController {
+     }
+ 
+     try {
++      // Events that cannot be applied (unknown transaction, unknown type, financial conflict)
++      // are acknowledged with 2xx so the provider stops retrying; the reason is stored on the
++      // event row (and conflicts also create an AuditLog entry) for operators to review.
++      let ignoredReason: string | null = null;
++
+       if (eventType !== 'ping') {
+-        await this.walletsService.processVtuWebhookEvent(event);
++        const result: any = await this.walletsService.processVtuWebhookEvent(event);
++        if (result?.ignored) ignoredReason = String(result.reason ?? 'ignored');
+       }
+ 
+       await this.prisma.paymentWebhookEvent.update({
+         where: { id: storedEvent.id },
+         data: {
+           processedAt: new Date(),
+-          processingError: null,
++          processingError: ignoredReason ? `IGNORED: ${ignoredReason}`.slice(0, 1000) : null,
+         },
+       });
+ 
+diff --git a/apps/api/src/wallets/wallets.service.ts b/apps/api/src/wallets/wallets.service.ts
+index ba1ae83..f46100e 100644
+--- a/apps/api/src/wallets/wallets.service.ts
++++ b/apps/api/src/wallets/wallets.service.ts
+@@ -2,6 +2,7 @@ import {
+   BadRequestException,
+   ConflictException,
+   Injectable,
++  Logger,
+   NotFoundException,
+ } from '@nestjs/common';
+ import {
+@@ -10,9 +11,14 @@ import {
+   Prisma,
+ } from '@prisma/client';
+ import { PrismaService } from '../common/prisma.service';
++import { decideOutcome, ProviderOutcome, VtuStatus } from './vtu-transaction-status';
++
++const PROVIDER_PAYABLE_CODE = 'VTU_PROVIDER_PAYABLE';
+ 
+ @Injectable()
+ export class WalletsService {
++  private readonly logger = new Logger(WalletsService.name);
++
+   constructor(private readonly prisma: PrismaService) {}
+ 
+   private walletAccountCode(vendorId: string) {
+@@ -34,11 +40,15 @@ export class WalletsService {
+       },
+     });
+ 
++    // FIX: lookup and create previously used different codes (VTU_WHOLESALE_SALES vs
++    // VTU_PROVIDER_PAYABLE), so the second purchase would try to re-create an existing
++    // account. The only code ever created is VTU_PROVIDER_PAYABLE, so historical ledger
++    // rows are untouched by aligning the lookup to it.
+     const salesAccount = await tx.ledgerAccount.upsert({
+-      where: { code: 'VTU_WHOLESALE_SALES' },
++      where: { code: PROVIDER_PAYABLE_CODE },
+       update: {},
+       create: {
+-        code: 'VTU_PROVIDER_PAYABLE',
++        code: PROVIDER_PAYABLE_CODE,
+         name: 'VTU provider payable',
+         type: LedgerAccountType.LIABILITY,
+         currency: 'NGN',
+@@ -127,6 +137,10 @@ export class WalletsService {
+     };
+   }
+ 
++  /**
++   * @deprecated Unused legacy path: debits a wallet WITHOUT creating a VtuTransaction.
++   * Use createPurchase(). Kept to avoid removing existing code unreviewed.
++   */
+   async debitForPurchase(params: {
+     vendorId: string;
+     amountKobo: number;
+@@ -229,11 +243,21 @@ export class WalletsService {
+   }
+ 
+ 
++  private isRetryableConflict(error: any): boolean {
++    return error?.code === 'P2002' || error?.code === 'P2034' || error?.message === 'CONCURRENT_UPDATE';
++  }
++
+   async createPurchase(params: {
+     vendorId: string;
++    /** Server-generated internal reference. */
+     reference: string;
++    /** The vendor's own key (unique per vendor). */
+     idempotencyKey: string;
++    /** Our own UUID, sent to the aggregator as its Idempotency-Key. */
++    providerRequestId: string;
+     serviceType: string;
++    network: string;
++    productCode?: string | null;
+     recipient: string;
+     wholesaleCostKobo: number;
+     sellingPriceKobo: number;
+@@ -242,11 +266,14 @@ export class WalletsService {
+       vendorId,
+       reference,
+       idempotencyKey,
++      providerRequestId,
+       serviceType,
++      network,
+       recipient,
+       wholesaleCostKobo,
+       sellingPriceKobo,
+     } = params;
++    const productCode = params.productCode ?? null;
+ 
+     if (
+       !Number.isSafeInteger(wholesaleCostKobo) ||
+@@ -261,214 +288,361 @@ export class WalletsService {
+       !vendorId?.trim() ||
+       !reference?.trim() ||
+       !idempotencyKey?.trim() ||
++      !providerRequestId?.trim() ||
+       !recipient?.trim() ||
+-      !serviceType?.trim()
++      !serviceType?.trim() ||
++      !network?.trim()
+     ) {
+       throw new BadRequestException('Purchase details are incomplete.');
+     }
+ 
+-    return this.prisma.$transaction(async (tx) => {
+-      const existing = await tx.vtuTransaction.findUnique({
+-        where: { idempotencyKey },
+-      });
+-
+-      if (existing) {
+-        const sameRequest =
+-          existing.vendorId === vendorId &&
+-          existing.reference === reference &&
+-          existing.serviceType === serviceType &&
+-          existing.recipient === recipient &&
+-          existing.wholesaleCostKobo === wholesaleCostKobo &&
+-          existing.sellingPriceKobo === sellingPriceKobo;
+-
+-        if (!sameRequest) {
+-          throw new ConflictException(
+-            'This idempotency key has already been used for another purchase.',
+-          );
+-        }
+-
+-        return { transaction: existing, duplicate: true };
++    const sameRequest = (existing: {
++      serviceType: string;
++      recipient: string;
++      network: string | null;
++      productCode: string | null;
++      sellingPriceKobo: number;
++    }) =>
++      existing.serviceType === serviceType &&
++      existing.recipient === recipient &&
++      existing.network === network &&
++      existing.productCode === productCode &&
++      existing.sellingPriceKobo === sellingPriceKobo;
++
++    const resolveExisting = (existing: any) => {
++      if (!sameRequest(existing)) {
++        throw new ConflictException(
++          'This idempotency key has already been used for another purchase.',
++        );
+       }
++      return { transaction: existing, duplicate: true as const };
++    };
+ 
+-      const wallet = await tx.wallet.findUnique({
+-        where: { vendorId },
+-      });
++    try {
++      return await this.prisma.$transaction(async (tx) => {
++        const existing = await tx.vtuTransaction.findUnique({
++          where: { vendorId_idempotencyKey: { vendorId, idempotencyKey } },
++        });
+ 
+-      if (!wallet) {
+-        throw new NotFoundException('Vendor wallet was not found.');
+-      }
++        if (existing) return resolveExisting(existing);
+ 
+-      if (wallet.status !== 'ACTIVE') {
+-        throw new ConflictException('Vendor wallet is not active.');
+-      }
++        const wallet = await tx.wallet.findUnique({ where: { vendorId } });
+ 
+-      const debit = await tx.wallet.updateMany({
+-        where: {
+-          vendorId,
+-          status: 'ACTIVE',
+-          availableBalanceKobo: { gte: wholesaleCostKobo },
+-        },
+-        data: {
+-          availableBalanceKobo: { decrement: wholesaleCostKobo },
+-        },
+-      });
++        if (!wallet) {
++          throw new NotFoundException('Vendor wallet was not found.');
++        }
+ 
+-      if (debit.count !== 1) {
+-        throw new ConflictException('Insufficient wallet balance.');
+-      }
++        if (wallet.status !== 'ACTIVE') {
++          throw new ConflictException('Vendor wallet is not active.');
++        }
+ 
+-      const { walletAccount, salesAccount } =
+-        await this.getOrCreateAccounts(tx, vendorId);
++        const debit = await tx.wallet.updateMany({
++          where: {
++            vendorId,
++            status: 'ACTIVE',
++            availableBalanceKobo: { gte: wholesaleCostKobo },
++          },
++          data: { availableBalanceKobo: { decrement: wholesaleCostKobo } },
++        });
+ 
+-      const ledgerTransaction = await tx.ledgerTransaction.create({
+-        data: {
+-          reference: `VTU-DEBIT-${reference}`,
+-          description: `VTU ${serviceType} purchase`,
+-          sourceType: 'VTU_PURCHASE',
+-          sourceId: reference,
+-        },
+-      });
++        if (debit.count !== 1) {
++          throw new ConflictException('Insufficient wallet balance.');
++        }
+ 
+-      await tx.ledgerEntry.createMany({
+-        data: [
+-          {
+-            transactionId: ledgerTransaction.id,
+-            accountId: walletAccount.id,
+-            side: LedgerEntrySide.DEBIT,
+-            amountKobo: wholesaleCostKobo,
++        const { walletAccount, salesAccount } =
++          await this.getOrCreateAccounts(tx, vendorId);
++
++        const ledgerTransaction = await tx.ledgerTransaction.create({
++          data: {
++            reference: `VTU-DEBIT-${reference}`,
++            description: `VTU ${serviceType} purchase`,
++            sourceType: 'VTU_PURCHASE',
++            sourceId: reference,
+           },
+-          {
+-            transactionId: ledgerTransaction.id,
+-            accountId: salesAccount.id,
+-            side: LedgerEntrySide.CREDIT,
+-            amountKobo: wholesaleCostKobo,
++        });
++
++        await tx.ledgerEntry.createMany({
++          data: [
++            {
++              transactionId: ledgerTransaction.id,
++              accountId: walletAccount.id,
++              side: LedgerEntrySide.DEBIT,
++              amountKobo: wholesaleCostKobo,
++            },
++            {
++              transactionId: ledgerTransaction.id,
++              accountId: salesAccount.id,
++              side: LedgerEntrySide.CREDIT,
++              amountKobo: wholesaleCostKobo,
++            },
++          ],
++        });
++
++        const transaction = await tx.vtuTransaction.create({
++          data: {
++            vendorId,
++            reference,
++            idempotencyKey,
++            providerRequestId,
++            serviceType,
++            network,
++            productCode,
++            recipient,
++            wholesaleCostKobo,
++            sellingPriceKobo,
++            profitKobo: sellingPriceKobo - wholesaleCostKobo,
++            status: VtuStatus.PENDING,
+           },
+-        ],
+-      });
++        });
+ 
+-      const transaction = await tx.vtuTransaction.create({
+-        data: {
+-          vendorId,
+-          reference,
+-          idempotencyKey,
+-          serviceType,
+-          recipient,
+-          wholesaleCostKobo,
+-          sellingPriceKobo,
+-          profitKobo: sellingPriceKobo - wholesaleCostKobo,
+-          status: 'PENDING',
+-        },
++        return { transaction, duplicate: false as const };
+       });
++    } catch (error: any) {
++      // Two concurrent requests with the same key: the loser's whole DB transaction
++      // (including its wallet debit) rolled back on the unique constraint. Return the winner's row.
++      if (error?.code === 'P2002') {
++        const existing = await this.prisma.vtuTransaction.findUnique({
++          where: { vendorId_idempotencyKey: { vendorId, idempotencyKey } },
++        });
++        if (existing) return resolveExisting(existing);
++      }
++      throw error;
++    }
++  }
+ 
+-      return { transaction, duplicate: false };
++  /** PENDING -> PROCESSING, only once, immediately before the provider call. */
++  async markProcessing(transactionId: string): Promise<boolean> {
++    const r = await this.prisma.vtuTransaction.updateMany({
++      where: { id: transactionId, status: VtuStatus.PENDING },
++      data: { status: VtuStatus.PROCESSING },
+     });
++    return r.count === 1;
+   }
+ 
+-  async processVtuWebhookEvent(event: any) {
+-    const eventType = event?.event;
+-    const providerData = event?.data;
+-
+-    if (!providerData || typeof providerData !== 'object') {
+-      throw new BadRequestException('Webhook transaction data is missing.');
+-    }
+-
+-    const idempotencyKey = providerData.idempotency_key;
+-
+-    if (typeof idempotencyKey !== 'string' || !idempotencyKey.trim()) {
+-      throw new BadRequestException('Webhook idempotency key is missing.');
+-    }
++  /** Outcome unknown: park for reconciliation. Never credits the wallet. */
++  async markRequiresReconciliation(transactionId: string, note: string) {
++    await this.prisma.vtuTransaction.updateMany({
++      where: {
++        id: transactionId,
++        status: { in: [VtuStatus.PENDING, VtuStatus.PROCESSING] },
++      },
++      data: {
++        status: VtuStatus.REQUIRES_RECONCILIATION,
++        providerStatus: `unknown:${note}`.slice(0, 200),
++      },
++    });
++  }
+ 
+-    const transaction = await this.prisma.vtuTransaction.findUnique({
+-      where: { idempotencyKey },
++  /** Touch lastVerifiedAt without changing status (used by reconciliation). */
++  async touchVerified(transactionId: string, note?: string) {
++    await this.prisma.vtuTransaction.update({
++      where: { id: transactionId },
++      data: {
++        lastVerifiedAt: new Date(),
++        ...(note ? { providerStatus: note.slice(0, 200) } : {}),
++      },
+     });
++  }
+ 
+-    if (!transaction) {
+-      throw new NotFoundException(
+-        'The corresponding X-VTU purchase was not found.',
+-      );
++  /**
++   * THE single entry point that changes a purchase's financial state from a provider
++   * outcome (sync response, webhook, reconciliation, or a definitive local rejection).
++   * Status change, ledger reversal and wallet credit happen in ONE database transaction,
++   * and the status change is compare-and-set, so concurrent/duplicate/out-of-order
++   * deliveries cannot double-credit or downgrade a final state.
++   */
++  async applyProviderOutcome(params: {
++    match: { transactionId?: string; providerRequestId?: string; providerReference?: string };
++    outcome: ProviderOutcome;
++    source: 'WEBHOOK' | 'SYNC_RESPONSE' | 'RECONCILIATION' | 'LOCAL_REJECTION';
++    providerReference?: string;
++    providerResponse?: Record<string, unknown>;
++    failureReason?: string;
++  }): Promise<{
++    found: boolean;
++    status?: string;
++    action?: 'noop' | 'set_status' | 'conflict';
++    conflict?: string;
++  }> {
++    const { match, outcome, source } = params;
++    const orConditions = [
++      match.transactionId ? { id: match.transactionId } : null,
++      match.providerRequestId ? { providerRequestId: match.providerRequestId } : null,
++      match.providerReference ? { providerReference: match.providerReference } : null,
++    ].filter(Boolean) as any[];
++
++    if (!orConditions.length) {
++      throw new BadRequestException('No transaction identifier supplied.');
+     }
+ 
+-    if (eventType === 'transaction.completed') {
+-      if (transaction.status === 'REFUNDED') {
+-        throw new ConflictException(
+-          'A refunded transaction cannot be marked successful.',
+-        );
++    let lastError: any;
++
++    for (let attempt = 0; attempt < 4; attempt++) {
++      try {
++        return await this.prisma.$transaction(async (tx) => {
++          const txn = await tx.vtuTransaction.findFirst({ where: { OR: orConditions } });
++
++          if (!txn) return { found: false };
++
++          const decision = decideOutcome(txn.status, outcome);
++          const info = {
++            providerStatus: outcome,
++            lastVerifiedAt: new Date(),
++            ...(params.providerReference && !txn.providerReference
++              ? { providerReference: params.providerReference }
++              : {}),
++            ...(params.providerResponse
++              ? { providerResponse: params.providerResponse as Prisma.InputJsonValue }
++              : {}),
++          };
++
++          if (decision.action === 'noop') {
++            await tx.vtuTransaction.update({ where: { id: txn.id }, data: info });
++            return { found: true, status: txn.status, action: 'noop' as const };
++          }
++
++          if (decision.action === 'conflict') {
++            await tx.vtuTransaction.update({ where: { id: txn.id }, data: info });
++            await tx.auditLog.create({
++              data: {
++                action: 'VTU_OUTCOME_CONFLICT',
++                resourceType: 'VtuTransaction',
++                resourceId: txn.id,
++                metadata: {
++                  reference: txn.reference,
++                  localStatus: txn.status,
++                  providerOutcome: outcome,
++                  source,
++                  reason: decision.reason,
++                } as Prisma.InputJsonValue,
++              },
++            });
++            this.logger.error(
++              `VTU outcome conflict on ${txn.reference}: ${decision.reason} (source=${source})`,
++            );
++            return {
++              found: true,
++              status: txn.status,
++              action: 'conflict' as const,
++              conflict: decision.reason,
++            };
++          }
++
++          if (decision.reverseDebit) {
++            await this.reverseInTx(tx, {
++              vendorId: txn.vendorId,
++              reference: txn.reference,
++              description: `VTU ${outcome} - ${txn.serviceType}`,
++              sourceType: 'VTU_REFUND',
++              sourceId: txn.reference,
++            });
++          }
++
++          const now = new Date();
++          const cas = await tx.vtuTransaction.updateMany({
++            where: { id: txn.id, status: txn.status },
++            data: {
++              ...info,
++              status: decision.to,
++              ...(decision.to === VtuStatus.SUCCESSFUL ? { completedAt: now } : {}),
++              ...(decision.reverseDebit ? { reversedAt: txn.reversedAt ?? now } : {}),
++              ...(params.failureReason ? { failureReason: params.failureReason.slice(0, 500) } : {}),
++            },
++          });
++
++          if (cas.count !== 1) {
++            // Someone else moved the row between our read and write: roll back (incl. any credit) and retry.
++            throw new Error('CONCURRENT_UPDATE');
++          }
++
++          return { found: true, status: decision.to, action: 'set_status' as const };
++        });
++      } catch (error: any) {
++        if (this.isRetryableConflict(error) && attempt < 3) {
++          lastError = error;
++          continue;
++        }
++        throw error;
+       }
++    }
+ 
+-      if (transaction.status === 'FAILED' || transaction.status === 'CANCELLED') {
+-        throw new ConflictException(
+-          'A failed or cancelled transaction cannot be marked successful.',
+-        );
+-      }
++    throw lastError;
++  }
+ 
+-      await this.prisma.vtuTransaction.updateMany({
+-        where: {
+-          id: transaction.id,
+-          status: 'PENDING',
+-        },
+-        data: {
+-          status: 'SUCCESSFUL',
+-          completedAt: new Date(),
+-        },
+-      });
++  /** Webhook payload (documented by VTU.ng) -> provider outcome -> applyProviderOutcome. */
++  async processVtuWebhookEvent(event: any) {
++    const eventType = event?.event;
++    const providerData = event?.data;
+ 
+-      return { processed: true, status: 'SUCCESSFUL' };
++    if (!providerData || typeof providerData !== 'object') {
++      throw new BadRequestException('Webhook transaction data is missing.');
+     }
+ 
+-    if (eventType === 'transaction.failed') {
+-      await this.prisma.vtuTransaction.updateMany({
+-        where: {
+-          id: transaction.id,
+-          status: 'PENDING',
+-        },
+-        data: { status: 'FAILED' },
+-      });
++    const outcomeByEvent: Record<string, ProviderOutcome> = {
++      'transaction.completed': 'completed',
++      'transaction.failed': 'failed',
++      'transaction.cancelled': 'cancelled',
++      'transaction.refunded': 'refunded',
++    };
+ 
+-      // Do not reverse the vendor debit here.
+-      // VTU.ng sends transaction.refunded after transaction.failed.
+-      return { processed: true, status: 'FAILED' };
+-    }
++    const outcome = outcomeByEvent[eventType];
+ 
+-    if (eventType === 'transaction.cancelled') {
+-      await this.prisma.vtuTransaction.updateMany({
+-        where: {
+-          id: transaction.id,
+-          status: 'PENDING',
+-        },
+-        data: { status: 'CANCELLED' },
+-      });
++    if (!outcome) {
++      // Unknown event types are acknowledged but do not change financial records.
++      return { processed: true, ignored: true, reason: 'unknown_event_type' };
++    }
+ 
+-      // Wait for transaction.refunded before crediting the vendor.
+-      return { processed: true, status: 'CANCELLED' };
++    // data.idempotency_key echoes the Idempotency-Key WE sent == providerRequestId.
++    const providerRequestId =
++      typeof providerData.idempotency_key === 'string' && providerData.idempotency_key.trim()
++        ? providerData.idempotency_key.trim()
++        : undefined;
++    const providerReference =
++      typeof providerData.reference === 'string' && providerData.reference.trim()
++        ? providerData.reference.trim()
++        : undefined;
++
++    if (!providerRequestId && !providerReference) {
++      throw new BadRequestException('Webhook transaction identifiers are missing.');
+     }
+ 
+-    if (eventType === 'transaction.refunded') {
+-      if (transaction.status === 'REFUNDED') {
+-        return { processed: true, duplicate: true, status: 'REFUNDED' };
+-      }
++    if (
++      typeof providerData.status === 'string' &&
++      providerData.status.toLowerCase() !== outcome
++    ) {
++      // Event name is the signed authority; log disagreement for investigation.
++      this.logger.warn(
++        `VTU webhook ${event?.id}: event ${eventType} but data.status=${providerData.status}`,
++      );
++    }
+ 
+-      await this.reversePurchaseDebit({
+-        vendorId: transaction.vendorId,
+-        reference: transaction.reference,
+-        description: `VTU provider refund - ${transaction.serviceType}`,
+-        sourceType: 'VTU_REFUND',
+-        sourceId: transaction.reference,
+-      });
++    const result = await this.applyProviderOutcome({
++      match: { providerRequestId, providerReference },
++      outcome,
++      source: 'WEBHOOK',
++      providerReference,
++      providerResponse: this.safeProviderObject(providerData),
++    });
+ 
+-      await this.prisma.vtuTransaction.update({
+-        where: { id: transaction.id },
+-        data: {
+-          status: 'REFUNDED',
+-          reversedAt: new Date(),
+-        },
+-      });
++    if (!result.found) {
++      // Our row is committed before the provider is ever called, so this is genuinely unknown.
++      // Acknowledge (retries cannot fix it) but record it.
++      this.logger.error(`VTU webhook ${event?.id}: no matching transaction.`);
++      return { processed: true, ignored: true, reason: 'unknown_transaction' };
++    }
+ 
+-      return { processed: true, status: 'REFUNDED' };
++    if (result.action === 'conflict') {
++      return { processed: true, ignored: true, reason: `conflict: ${result.conflict}` };
+     }
+ 
+-    // Unknown event types are acknowledged but do not change financial records.
+-    return { processed: true, ignored: true };
++    return { processed: true, status: result.status };
+   }
++
++  private safeProviderObject(obj: Record<string, unknown>): Record<string, unknown> {
++    const blocked = /token|pin|code|secret|password|authorization/i;
++    return Object.fromEntries(Object.entries(obj).filter(([k]) => !blocked.test(k)));
++  }
++
+   async reversePurchaseDebit(params: {
+     vendorId: string;
+     reference: string;
+@@ -476,101 +650,101 @@ export class WalletsService {
+     sourceType: string;
+     sourceId: string;
+   }) {
++    return this.prisma.$transaction((tx) => this.reverseInTx(tx, params));
++  }
++
++  /** Idempotent by the unique ledger reference VTU-REV-<reference>. Must run inside a DB transaction. */
++  private async reverseInTx(
++    tx: Prisma.TransactionClient,
++    params: {
++      vendorId: string;
++      reference: string;
++      description: string;
++      sourceType: string;
++      sourceId: string;
++    },
++  ) {
+     const { vendorId, reference, description, sourceType, sourceId } = params;
+     const originalReference = `VTU-DEBIT-${reference}`;
+     const reversalReference = `VTU-REV-${reference}`;
+ 
+-    return this.prisma.$transaction(async (tx) => {
+-      const existingReversal = await tx.ledgerTransaction.findUnique({
+-        where: { reference: reversalReference },
+-      });
+-
+-      if (existingReversal) {
+-        return { reversed: true, duplicate: true, reversalReference };
+-      }
++    const existingReversal = await tx.ledgerTransaction.findUnique({
++      where: { reference: reversalReference },
++    });
+ 
+-      const original = await tx.ledgerTransaction.findUnique({
+-        where: { reference: originalReference },
+-        include: { entries: true },
+-      });
++    if (existingReversal) {
++      return { reversed: true, duplicate: true, reversalReference };
++    }
+ 
+-      if (!original) {
+-        throw new NotFoundException('Original wallet debit was not found.');
+-      }
++    const original = await tx.ledgerTransaction.findUnique({
++      where: { reference: originalReference },
++      include: { entries: true },
++    });
+ 
+-      const walletAccount = await tx.ledgerAccount.findUnique({
+-        where: { code: this.walletAccountCode(vendorId) },
+-      });
++    if (!original) {
++      throw new NotFoundException('Original wallet debit was not found.');
++    }
+ 
+-      if (!walletAccount) {
+-        throw new NotFoundException('Vendor wallet ledger account was not found.');
+-      }
++    const walletAccount = await tx.ledgerAccount.findUnique({
++      where: { code: this.walletAccountCode(vendorId) },
++    });
+ 
+-      const originalWalletDebit = original.entries.find(
+-        (entry) =>
+-          entry.accountId === walletAccount.id &&
+-          entry.side === LedgerEntrySide.DEBIT,
+-      );
++    if (!walletAccount) {
++      throw new NotFoundException('Vendor wallet ledger account was not found.');
++    }
+ 
+-      const originalSalesCredit = original.entries.find(
+-        (entry) =>
+-          entry.side === LedgerEntrySide.CREDIT &&
+-          entry.accountId !== walletAccount.id,
+-      );
++    const originalWalletDebit = original.entries.find(
++      (entry) =>
++        entry.accountId === walletAccount.id &&
++        entry.side === LedgerEntrySide.DEBIT,
++    );
+ 
+-      if (
+-        !originalWalletDebit ||
+-        !originalSalesCredit ||
+-        originalWalletDebit.amountKobo !== originalSalesCredit.amountKobo
+-      ) {
+-        throw new ConflictException('Original ledger entries are invalid.');
+-      }
++    const originalSalesCredit = original.entries.find(
++      (entry) =>
++        entry.side === LedgerEntrySide.CREDIT &&
++        entry.accountId !== walletAccount.id,
++    );
+ 
+-      const amountKobo = originalWalletDebit.amountKobo;
++    if (
++      !originalWalletDebit ||
++      !originalSalesCredit ||
++      originalWalletDebit.amountKobo !== originalSalesCredit.amountKobo
++    ) {
++      throw new ConflictException('Original ledger entries are invalid.');
++    }
+ 
+-      const walletUpdate = await tx.wallet.updateMany({
+-        where: { vendorId, status: { not: 'CLOSED' } },
+-        data: {
+-          availableBalanceKobo: { increment: amountKobo },
+-        },
+-      });
++    const amountKobo = originalWalletDebit.amountKobo;
+ 
+-      if (walletUpdate.count !== 1) {
+-        throw new ConflictException('Wallet could not be credited.');
+-      }
++    const walletUpdate = await tx.wallet.updateMany({
++      where: { vendorId, status: { not: 'CLOSED' } },
++      data: { availableBalanceKobo: { increment: amountKobo } },
++    });
+ 
+-      const reversal = await tx.ledgerTransaction.create({
+-        data: {
+-          reference: reversalReference,
+-          description,
+-          sourceType,
+-          sourceId,
+-        },
+-      });
++    if (walletUpdate.count !== 1) {
++      throw new ConflictException('Wallet could not be credited.');
++    }
+ 
+-      await tx.ledgerEntry.createMany({
+-        data: [
+-          {
+-            transactionId: reversal.id,
+-            accountId: walletAccount.id,
+-            side: LedgerEntrySide.CREDIT,
+-            amountKobo,
+-          },
+-          {
+-            transactionId: reversal.id,
+-            accountId: originalSalesCredit.accountId,
+-            side: LedgerEntrySide.DEBIT,
+-            amountKobo,
+-          },
+-        ],
+-      });
++    const reversal = await tx.ledgerTransaction.create({
++      data: { reference: reversalReference, description, sourceType, sourceId },
++    });
+ 
+-      return {
+-        reversed: true,
+-        duplicate: false,
+-        amountKobo,
+-        reversalReference,
+-      };
++    await tx.ledgerEntry.createMany({
++      data: [
++        {
++          transactionId: reversal.id,
++          accountId: walletAccount.id,
++          side: LedgerEntrySide.CREDIT,
++          amountKobo,
++        },
++        {
++          transactionId: reversal.id,
++          accountId: originalSalesCredit.accountId,
++          side: LedgerEntrySide.DEBIT,
++          amountKobo,
++        },
++      ],
+     });
++
++    return { reversed: true, duplicate: false, amountKobo, reversalReference };
+   }
+-}
+\ No newline at end of file
++}
+diff --git a/packages/database/prisma/migrations/20261130120000_vtu_provider_integration/migration.sql b/packages/database/prisma/migrations/20261130120000_vtu_provider_integration/migration.sql
+new file mode 100644
+index 0000000..b280f07
+--- /dev/null
++++ b/packages/database/prisma/migrations/20261130120000_vtu_provider_integration/migration.sql
+@@ -0,0 +1,15 @@
++-- Additive provider-integration fields + per-vendor idempotency.
++-- No data is rewritten. Review with `prisma migrate dev` / `prisma migrate diff` before applying.
++
++ALTER TABLE "VtuTransaction"
++  ADD COLUMN "providerRequestId" TEXT,
++  ADD COLUMN "network" TEXT,
++  ADD COLUMN "productCode" TEXT,
++  ADD COLUMN "providerStatus" TEXT,
++  ADD COLUMN "lastVerifiedAt" TIMESTAMP(3);
++
++CREATE UNIQUE INDEX "VtuTransaction_providerRequestId_key" ON "VtuTransaction"("providerRequestId");
++
++-- Idempotency keys become unique per vendor instead of globally.
++DROP INDEX "VtuTransaction_idempotencyKey_key";
++CREATE UNIQUE INDEX "VtuTransaction_vendorId_idempotencyKey_key" ON "VtuTransaction"("vendorId", "idempotencyKey");
+diff --git a/packages/database/prisma/schema.prisma b/packages/database/prisma/schema.prisma
+index 4181198..1c8bb11 100644
+--- a/packages/database/prisma/schema.prisma
++++ b/packages/database/prisma/schema.prisma
+@@ -262,7 +262,7 @@ model VtuTransaction {
+   id                String   @id @default(cuid())
+   vendorId          String
+   reference         String   @unique
+-  idempotencyKey    String?  @unique
++  idempotencyKey    String?
+   serviceType       String
+   recipient         String
+   wholesaleCostKobo Int
+@@ -274,10 +274,18 @@ model VtuTransaction {
+   failureReason     String?
+   completedAt       DateTime?
+   reversedAt        DateTime?
++  // --- provider integration (additive) ---
++  // Our own UUID sent to the aggregator as its Idempotency-Key. Never the vendor's key.
++  providerRequestId String?  @unique
++  network           String?
++  productCode       String?
++  providerStatus    String?
++  lastVerifiedAt    DateTime?
+   vendor            VendorProfile @relation(fields: [vendorId], references: [id])
+   createdAt         DateTime @default(now())
+   updatedAt         DateTime @updatedAt
+ 
++  @@unique([vendorId, idempotencyKey])
+   @@index([vendorId, createdAt])
+   @@index([vendorId, status, createdAt])
+   @@index([status, createdAt])

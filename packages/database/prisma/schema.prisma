@@ -262,7 +262,7 @@ model VtuTransaction {
   id                String   @id @default(cuid())
   vendorId          String
   reference         String   @unique
-  idempotencyKey    String?  @unique
+  idempotencyKey    String?
   serviceType       String
   recipient         String
   wholesaleCostKobo Int
@@ -274,10 +274,18 @@ model VtuTransaction {
   failureReason     String?
   completedAt       DateTime?
   reversedAt        DateTime?
+  // --- provider integration (additive) ---
+  // Our own UUID sent to the aggregator as its Idempotency-Key. Never the vendor's key.
+  providerRequestId String?  @unique
+  network           String?
+  productCode       String?
+  providerStatus    String?
+  lastVerifiedAt    DateTime?
   vendor            VendorProfile @relation(fields: [vendorId], references: [id])
   createdAt         DateTime @default(now())
   updatedAt         DateTime @updatedAt
 
+  @@unique([vendorId, idempotencyKey])
   @@index([vendorId, createdAt])
   @@index([vendorId, status, createdAt])
   @@index([status, createdAt])

@@ -117,15 +117,21 @@ export class VtuWebhookController {
     }
 
     try {
+      // Events that cannot be applied (unknown transaction, unknown type, financial conflict)
+      // are acknowledged with 2xx so the provider stops retrying; the reason is stored on the
+      // event row (and conflicts also create an AuditLog entry) for operators to review.
+      let ignoredReason: string | null = null;
+
       if (eventType !== 'ping') {
-        await this.walletsService.processVtuWebhookEvent(event);
+        const result: any = await this.walletsService.processVtuWebhookEvent(event);
+        if (result?.ignored) ignoredReason = String(result.reason ?? 'ignored');
       }
 
       await this.prisma.paymentWebhookEvent.update({
         where: { id: storedEvent.id },
         data: {
           processedAt: new Date(),
-          processingError: null,
+          processingError: ignoredReason ? `IGNORED: ${ignoredReason}`.slice(0, 1000) : null,
         },
       });
 

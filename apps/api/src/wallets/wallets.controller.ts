@@ -24,10 +24,13 @@ export class WalletsController {
     @Req() request: any,
     @Query() query: WalletHistoryQueryDto,
   ) {
-    return this.walletsService.getHistory(
-      request.vendor.vendorId,
-      query.page,
-      query.limit,
-    );
+    return this.walletsService.getHistory(request.vendor.vendorId, {
+      page: query.page,
+      limit: query.limit,
+      direction: query.direction,
+      serviceType: query.serviceType,
+      sortBy: query.sortBy,
+      order: query.order,
+    });
   }
 }

@@ -1,17 +1,12 @@
 'use client';
 
-import { useEffect, useState } from 'react';
-import { useRouter } from 'next/navigation';
+import { useCallback, useEffect, useState } from 'react';
 import Link from 'next/link';
+import { useRouter } from 'next/navigation';
+import VendorShell from '../_components/vendor-shell';
+import { naira, readError } from '../_components/vtu-utils';
 
-type VendorData = {
-  businessName: string;
-  fullName: string;
-  email: string;
-  status?: string;
-};
-
-type Transaction = {
+type Txn = {
   id: string;
   reference: string;
   serviceType: string;
@@ -21,408 +16,129 @@ type Transaction = {
   createdAt: string;
 };
 
-type DashboardData = {
-  wallet?: {
-    availableBalanceKobo: number;
-    availableBalanceNaira: number;
-    currency: string;
-  } | null;
+type Dashboard = {
+  wallet?: { availableBalanceKobo: number } | null;
+  // The API nests the counters under `statistics`; older shapes had them at the top level.
+  statistics?: { totalTransactions?: number; successfulTransactions?: number; totalSalesKobo?: number };
   transactionCount?: number;
   successfulTransactions?: number;
   totalSalesKobo?: number;
-  totalProfitKobo?: number;
-  recentTransactions?: Transaction[];
+  recentTransactions?: Txn[];
 };
 
-const navigation = [
-  { label: 'Overview', href: '/vendor/dashboard', icon: '▦' },
-  { label: 'Buy Airtime', href: '/vendor/airtime', icon: '▣' },
-  { label: 'Buy Data', href: '/vendor/data', icon: '◈' },
-  { label: 'Customers', href: '/vendor/customers', icon: '♙' },
-  { label: 'Transactions', href: '/vendor/transactions', icon: '⇄' },
-  { label: 'My Wallet', href: '/vendor/wallet', icon: '▤' },
-  { label: 'Settings', href: '/vendor/settings', icon: '⚙' },
-];
-
-function formatMoney(amountKobo?: number) {
-  return `₦${((amountKobo ?? 0) / 100).toLocaleString('en-NG', {
-    minimumFractionDigits: 2,
-    maximumFractionDigits: 2,
-  })}`;
-}
-
-function formatDate(value: string) {
-  const date = new Date(value);
-
-  if (Number.isNaN(date.getTime())) return '—';
-
-  return date.toLocaleString('en-NG', {
-    day: 'numeric',
-    month: 'short',
-    year: 'numeric',
-    hour: '2-digit',
-    minute: '2-digit',
-  });
-}
-
-function formatStatus(status: string) {
-  return status
-    .replace(/_/g, ' ')
-    .toLowerCase()
-    .replace(/\b\w/g, (character) => character.toUpperCase());
-}
+const OPEN = ['PENDING', 'PROCESSING', 'REQUIRES_RECONCILIATION', 'CANCELLED'];
+const toneOf = (status: string) =>
+  status === 'SUCCESSFUL' ? 'success' : status === 'FAILED' || status === 'REFUNDED' ? 'failed' : 'pending';
 
 export default function VendorDashboard() {
   const router = useRouter();
-
-  const [vendor, setVendor] = useState<VendorData | null>(null);
-  const [dashboard, setDashboard] = useState<DashboardData | null>(null);
+  const [firstName, setFirstName] = useState('');
+  const [data, setData] = useState<Dashboard | null>(null);
   const [error, setError] = useState('');
-  const [loading, setLoading] = useState(true);
-  const [loggingOut, setLoggingOut] = useState(false);
-  const [reloadKey, setReloadKey] = useState(0);
+
+  const load = useCallback(async () => {
+    setError('');
+    try {
+      const [me, dash] = await Promise.all([
+        fetch('/api/vendor/me', { cache: 'no-store' }),
+        fetch('/api/vendor/dashboard', { cache: 'no-store' }),
+      ]);
+      if (me.status === 401 || dash.status === 401) return router.replace('/vendor/login');
+      if (!dash.ok) throw new Error(await readError(dash));
+      if (me.ok) setFirstName(((await me.json()).fullName ?? '').trim().split(/\s+/)[0] ?? '');
+      setData(await dash.json());
+    } catch (e) {
+      setError(e instanceof Error ? e.message : 'Unable to load your dashboard.');
+    }
+  }, [router]);
 
   useEffect(() => {
-    let cancelled = false;
+    load();
+  }, [load]);
 
-    async function loadDashboard() {
-      setLoading(true);
-      setError('');
-
-      try {
-        const [profileResponse, dashboardResponse] = await Promise.all([
-          fetch('/api/vendor/me', { cache: 'no-store' }),
-          fetch('/api/vendor/dashboard', { cache: 'no-store' }),
-        ]);
-
-        if (
-          profileResponse.status === 401 ||
-          dashboardResponse.status === 401
-        ) {
-          router.replace('/vendor/login');
-          return;
-        }
-
-        if (!profileResponse.ok || !dashboardResponse.ok) {
-          throw new Error('Unable to load your vendor dashboard. Please try again.');
-        }
-
-        const [profileResult, dashboardResult] = await Promise.all([
-          profileResponse.json(),
-          dashboardResponse.json(),
-        ]);
-
-        if (!cancelled) {
-          setVendor(profileResult);
-          setDashboard(dashboardResult);
-        }
-      } catch (err) {
-        if (!cancelled) {
-          setError(
-            err instanceof Error ? err.message : 'Something went wrong.',
-          );
-        }
-      } finally {
-        if (!cancelled) setLoading(false);
-      }
-    }
-
-    loadDashboard();
-
-    return () => {
-      cancelled = true;
-    };
-  }, [router, reloadKey]);
-
-  async function logout() {
-    if (loggingOut) return;
-
-    setLoggingOut(true);
-
-    try {
-      await fetch('/api/vendor/logout', { method: 'POST' });
-    } finally {
-      router.replace('/vendor/login');
-      router.refresh();
-    }
-  }
-
-  const transactions = dashboard?.recentTransactions ?? [];
-  const firstName = vendor?.fullName?.trim().split(/\s+/)[0] || 'Vendor';
-
-  if (loading) {
-    return (
-      <main className="vendor-loading">
-        <div className="vendor-loading-card">
-          <div className="vendor-spinner" />
-          <p>Loading your X-VTU dashboard...</p>
-        </div>
-      </main>
-    );
-  }
-
-  if (error) {
-    return (
-      <main className="vendor-loading">
-        <section className="vendor-error-card">
-          <div className="vendor-error-icon">!</div>
-          <h2>Unable to load dashboard</h2>
-          <p>{error}</p>
-          <button
-            className="vendor-primary-button"
-            onClick={() => setReloadKey((value) => value + 1)}
-          >
-            Try again
-          </button>
-          <button className="vendor-text-button" onClick={logout}>
-            Sign out
-          </button>
-        </section>
-      </main>
-    );
-  }
+  const stats = data?.statistics;
+  const total = stats?.totalTransactions ?? data?.transactionCount ?? 0;
+  const successful = stats?.successfulTransactions ?? data?.successfulTransactions ?? 0;
+  const sales = stats?.totalSalesKobo ?? data?.totalSalesKobo ?? 0;
+  const recent = data?.recentTransactions ?? [];
+  const pending = recent.filter((t) => OPEN.includes(t.status)).length;
 
   return (
-    <div className="vendor-layout">
-      <aside className="vendor-sidebar">
-        <Link href="/vendor/dashboard" className="vendor-brand">
-          X-VTU<span>.</span>
-          <small>VENDOR PORTAL</small>
-        </Link>
+    <VendorShell title="Dashboard">
+      <section>
+        <h2>Welcome back{firstName ? `, ${firstName}` : ''}!</h2>
+        <p className="muted">Here is what is happening with your account.</p>
+      </section>
 
-        <div className="vendor-nav-heading">WORKSPACE</div>
-
-        <nav className="vendor-navigation">
-          {navigation.map((item) => (
-            <Link
-              key={item.href}
-              href={item.href}
-              className={`vendor-nav-link ${
-                item.href === '/vendor/dashboard' ? 'active' : ''
-              }`}
-            >
-              <span className="vendor-nav-icon">{item.icon}</span>
-              <span>{item.label}</span>
-              {item.href === '/vendor/dashboard' && (
-                <span className="vendor-nav-indicator" />
-              )}
-            </Link>
-          ))}
-        </nav>
-
-        <div className="vendor-sidebar-bottom">
-          <div className="vendor-sidebar-account">
-            <div className="vendor-avatar">
-              {firstName.charAt(0).toUpperCase()}
-            </div>
-            <div className="vendor-account-details">
-              <strong>{vendor?.fullName ?? 'Vendor'}</strong>
-              <span>{vendor?.businessName ?? 'My business'}</span>
-            </div>
-          </div>
-
-          <button
-            className="vendor-logout-button"
-            onClick={logout}
-            disabled={loggingOut}
-          >
-            <span>↪</span>
-            {loggingOut ? 'Signing out...' : 'Sign out'}
-          </button>
+      {error && (
+        <div className="vtu-alert failed">
+          {error} <button className="vendor-text-button" onClick={load}>Try again</button>
         </div>
-      </aside>
+      )}
 
-      <main className="vendor-main">
-        <header className="vendor-topbar">
-          <div>
-            <div className="vendor-breadcrumb">Workspace / Overview</div>
-            <h1>Dashboard</h1>
-          </div>
-
-          <div className="vendor-topbar-right">
-            <div className="vendor-account-status">
-              <span />
-              Account overview
-            </div>
-            <div className="vendor-topbar-avatar">
-              {firstName.charAt(0).toUpperCase()}
-            </div>
-          </div>
-        </header>
-
-        <div className="vendor-content">
-          <section className="vendor-welcome">
-            <div>
-              <p className="vendor-eyebrow">YOUR BUSINESS AT A GLANCE</p>
-              <h2>Welcome back, {firstName}!</h2>
-              <p>
-                Here's what's happening with {vendor?.businessName ?? 'your business'}.
-              </p>
-            </div>
-            <div className="vendor-welcome-decoration">X</div>
-          </section>
-
-          <section className="vendor-section">
-            <div className="vendor-section-heading">
-              <div>
-                <h2>Financial overview</h2>
-                <p>A summary of your vendor account.</p>
-              </div>
-            </div>
-
-            <div className="vendor-stat-grid">
-              <article className="vendor-wallet-card">
-                <div className="vendor-stat-top">
-                  <span>Available wallet balance</span>
-                  <span className="vendor-stat-icon">₦</span>
-                </div>
-                <h3>{formatMoney(dashboard?.wallet?.availableBalanceKobo)}</h3>
-                <p>Funds available for transactions</p>
-                <Link href="/vendor/wallet" className="vendor-wallet-link">
-                  View wallet <span>→</span>
-                </Link>
-              </article>
-
-              <article className="vendor-stat-card">
-                <div className="vendor-stat-top">
-                  <span>Total sales</span>
-                  <span className="vendor-stat-icon blue">↗</span>
-                </div>
-                <h3>{formatMoney(dashboard?.totalSalesKobo)}</h3>
-                <p>Recorded transaction sales</p>
-              </article>
-
-              <article className="vendor-stat-card">
-                <div className="vendor-stat-top">
-                  <span>Total profit</span>
-                  <span className="vendor-stat-icon green">₦</span>
-                </div>
-                <h3>{formatMoney(dashboard?.totalProfitKobo)}</h3>
-                <p>Recorded transaction profit</p>
-              </article>
-            </div>
-          </section>
-
-          <section className="vendor-section">
-            <div className="vendor-section-heading">
-              <div>
-                <h2>Transaction activity</h2>
-                <p>Your transaction performance at a glance.</p>
-              </div>
-            </div>
-
-            <div className="vendor-activity-grid">
-              <article className="vendor-activity-card">
-                <span className="vendor-activity-icon">⇄</span>
-                <div>
-                  <p>Total transactions</p>
-                  <h3>{(dashboard?.transactionCount ?? 0).toLocaleString('en-NG')}</h3>
-                </div>
-              </article>
-
-              <article className="vendor-activity-card">
-                <span className="vendor-activity-icon success">✓</span>
-                <div>
-                  <p>Successful transactions</p>
-                  <h3>{(dashboard?.successfulTransactions ?? 0).toLocaleString('en-NG')}</h3>
-                </div>
-              </article>
-            </div>
-          </section>
-
-          <section className="vendor-section vendor-transactions-section">
-            <div className="vendor-section-heading">
-              <div>
-                <h2>Recent transactions</h2>
-                <p>Your latest vending activity.</p>
-              </div>
-              <Link href="/vendor/transactions" className="vendor-view-all">
-                View all transactions →
-              </Link>
-            </div>
-
-            {transactions.length === 0 ? (
-              <div className="vendor-empty-state">
-                <div className="vendor-empty-icon">⇄</div>
-                <h3>No transactions yet</h3>
-                <p>
-                  Your recent airtime and data transactions will appear here.
-                </p>
-                <div className="vendor-empty-actions">
-                  <Link href="/vendor/airtime" className="vendor-primary-button">
-                    Buy airtime
-                  </Link>
-                  <Link href="/vendor/data" className="vendor-secondary-button">
-                    Buy data
-                  </Link>
-                </div>
-              </div>
-            ) : (
-              <div className="vendor-table-wrapper">
-                <table className="vendor-table">
-                  <thead>
-                    <tr>
-                      <th>Transaction</th>
-                      <th>Recipient</th>
-                      <th>Date</th>
-                      <th>Amount</th>
-                      <th>Status</th>
-                    </tr>
-                  </thead>
-                  <tbody>
-                    {transactions.map((transaction) => {
-                      const status = transaction.status
-                        .toLowerCase()
-                        .replace(/_/g, '-');
-
-                      return (
-                        <tr key={transaction.id}>
-                          <td>
-                            <strong>{transaction.serviceType}</strong>
-                            <span className="vendor-reference">
-                              {transaction.reference}
-                            </span>
-                          </td>
-                          <td>{transaction.recipient}</td>
-                          <td>{formatDate(transaction.createdAt)}</td>
-                          <td className="vendor-amount">
-                            {formatMoney(transaction.sellingPriceKobo)}
-                          </td>
-                          <td>
-                            <span className={`vendor-status vendor-status-${status}`}>
-                              {formatStatus(transaction.status)}
-                            </span>
-                          </td>
-                        </tr>
-                      );
-                    })}
-                  </tbody>
-                </table>
-              </div>
-            )}
-          </section>
-
-          <section className="vendor-quick-actions">
-            <div>
-              <h2>Quick actions</h2>
-              <p>Get started with your vending activities.</p>
-            </div>
-            <div className="vendor-action-links">
-              <Link href="/vendor/airtime" className="vendor-primary-button">
-                + Buy airtime
-              </Link>
-              <Link href="/vendor/data" className="vendor-secondary-button">
-                Buy data
-              </Link>
-            </div>
-          </section>
-
-          <footer className="vendor-footer">
-            <span>© {new Date().getFullYear()} X-VTU. All rights reserved.</span>
-            <span>Your Business. Your Customers. Your Network.</span>
-          </footer>
+      {pending > 0 && (
+        <div className="vtu-alert pending">
+          You have {pending} transaction{pending > 1 ? 's' : ''} awaiting confirmation.{' '}
+          <Link href="/vendor/transactions" className="vtu-link">Check status →</Link>
         </div>
-      </main>
-    </div>
+      )}
+
+      <div className="vtu-stat-grid">
+        <div className="vtu-stat wallet">
+          <span>Wallet balance</span>
+          <strong>{data ? naira((data.wallet?.availableBalanceKobo ?? 0) / 100) : '…'}</strong>
+        </div>
+        <div className="vtu-stat">
+          <span>Total transactions</span>
+          <strong>{data ? total.toLocaleString('en-NG') : '…'}</strong>
+        </div>
+        <div className="vtu-stat">
+          <span>Successful</span>
+          <strong>{data ? successful.toLocaleString('en-NG') : '…'}</strong>
+        </div>
+        <div className="vtu-stat">
+          <span>Total sales</span>
+          <strong>{data ? naira(sales / 100) : '…'}</strong>
+        </div>
+      </div>
+
+      <div className="vtu-btn-row">
+        <Link href="/vendor/airtime" className="vendor-primary-button">+ Buy airtime</Link>
+        <Link href="/vendor/data" className="vendor-secondary-button">Buy data</Link>
+        <Link href="/vendor/wallet" className="vendor-secondary-button">My wallet</Link>
+      </div>
+
+      <div className="vtu-section-head">
+        <h2>Recent transactions</h2>
+        <Link href="/vendor/transactions" className="vtu-link">View all →</Link>
+      </div>
+
+      <section className="vtu-card vtu-wide">
+        {data && recent.length === 0 && <p>No transactions yet. Buy airtime or data to get started.</p>}
+        {recent.length > 0 && (
+          <div className="vendor-table-wrapper">
+            <table className="vendor-table">
+              <thead>
+                <tr><th>Transaction</th><th>Recipient</th><th>Date</th><th>Amount</th><th>Status</th></tr>
+              </thead>
+              <tbody>
+                {recent.map((t) => (
+                  <tr key={t.id}>
+                    <td>
+                      <strong>{t.serviceType}</strong>
+                      <span className="vendor-reference">{t.reference}</span>
+                    </td>
+                    <td>{t.recipient}</td>
+                    <td>{new Date(t.createdAt).toLocaleString('en-NG')}</td>
+                    <td className="vendor-amount">{naira(t.sellingPriceKobo / 100)}</td>
+                    <td><span className={`vtu-badge ${toneOf(t.status)}`}>{t.status.replace(/_/g, ' ')}</span></td>
+                  </tr>
+                ))}
+              </tbody>
+            </table>
+          </div>
+        )}
+      </section>
+    </VendorShell>
   );
 }

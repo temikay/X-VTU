@@ -1,0 +1,140 @@
+diff --git a/apps/api/src/aggregators/vtu-ng.contract.ts b/apps/api/src/aggregators/vtu-ng.contract.ts
+index 59a5c39..341de02 100644
+--- a/apps/api/src/aggregators/vtu-ng.contract.ts
++++ b/apps/api/src/aggregators/vtu-ng.contract.ts
+@@ -61,12 +61,35 @@ export const VTU_NG_CONTRACT = {
+   },
+ 
+   /**
+-   * >>> INPUT REQUIRED (5): turn the GET /bills/data-plans response into DataPlan[].
+-   * Needs the real field names for plan code / name / price / validity.
+-   * Convert price to KOBO with toKobo(). Reject (throw) anything that does not match.
++   * CONFIRMED from the real sandbox response of GET /bills/data-plans?network=mtn:
++   *   { data: [ { variation_code, name, amount (NAIRA), fixed_price } ] }
++   * Items have no network or validity field (validity is inside `name`).
++   * Only fixed-price plans are usable: a variable-price plan cannot be priced server-side,
++   * so it is skipped. Malformed items are skipped; a response without a `data` array throws.
+    */
+-  parseDataPlans(_body: unknown, _network: NetworkCode): DataPlan[] {
+-    throw new ProviderContractNotConfiguredError('data plan catalogue parsing (parseDataPlans)');
++  parseDataPlans(body: unknown, network: NetworkCode): DataPlan[] {
++    const items = (body as any)?.data;
++    if (!Array.isArray(items)) {
++      throw new Error('Unexpected data-plans response: `data` is not an array.');
++    }
++    const plans: DataPlan[] = [];
++    for (const i of items) {
++      if (
++        i &&
++        typeof i.variation_code === 'string' && i.variation_code.trim() &&
++        typeof i.name === 'string' &&
++        typeof i.amount === 'number' && Number.isFinite(i.amount) && i.amount > 0 &&
++        i.fixed_price === true
++      ) {
++        plans.push({
++          code: i.variation_code.trim(),
++          network,
++          name: i.name,
++          priceKobo: toKobo(i.amount),
++        });
++      }
++    }
++    return plans;
+   },
+ };
+ 
+diff --git a/apps/api/src/aggregators/vtu-ng.provider.spec.ts b/apps/api/src/aggregators/vtu-ng.provider.spec.ts
+index 435ae7e..a945fd5 100644
+--- a/apps/api/src/aggregators/vtu-ng.provider.spec.ts
++++ b/apps/api/src/aggregators/vtu-ng.provider.spec.ts
+@@ -70,3 +70,49 @@ describe('findByRequestId', () => {
+     expect(String(f.mock.calls[0][0])).toBe('https://sandbox.vtu.ng/v1/transactions/req-1?type=bill_payment');
+   });
+ });
++
++import { VTU_NG_CONTRACT } from './vtu-ng.contract';
++import { parseWalletBalanceKobo } from './vtu-ng.provider';
++
++// Real sandbox payloads captured from https://sandbox.vtu.ng/v1
++describe('real sandbox: GET /bills/data-plans', () => {
++  const body = {
++    data: [
++      { variation_code: 'sbx_mtn_100mb', name: 'MTN 100MB (1 Day)', amount: 100, fixed_price: true },
++      { variation_code: 'sbx_mtn_1gb', name: 'MTN 1GB (30 Days)', amount: 500, fixed_price: true },
++      { variation_code: 'sbx_mtn_5gb', name: 'MTN 5GB (30 Days)', amount: 2000, fixed_price: true },
++    ],
++  };
++
++  it('parses plans and converts naira to kobo', () => {
++    const plans = VTU_NG_CONTRACT.parseDataPlans(body, 'MTN');
++    expect(plans).toHaveLength(3);
++    expect(plans[1]).toEqual({ code: 'sbx_mtn_1gb', network: 'MTN', name: 'MTN 1GB (30 Days)', priceKobo: 50000 });
++  });
++
++  it('skips variable-price and malformed items; rejects a missing data array', () => {
++    const mixed = { data: [
++      { variation_code: 'a', name: 'A', amount: 100, fixed_price: false },
++      { variation_code: '', name: 'B', amount: 100, fixed_price: true },
++      { variation_code: 'c', name: 'C', amount: -5, fixed_price: true },
++      { variation_code: 'd', name: 'D', amount: '100', fixed_price: true },
++      { variation_code: 'ok', name: 'OK', amount: 250.5, fixed_price: true },
++    ] };
++    const plans = VTU_NG_CONTRACT.parseDataPlans(mixed, 'MTN');
++    expect(plans.map((p) => p.code)).toEqual(['ok']);
++    expect(plans[0].priceKobo).toBe(25050);
++    expect(() => VTU_NG_CONTRACT.parseDataPlans({}, 'MTN')).toThrow();
++  });
++});
++
++describe('real sandbox: GET /wallet', () => {
++  it('reads the NGN balance from the data ARRAY, in kobo', () => {
++    const body = { data: [{ id: 'sbx-wallet', currency: 'NGN', balance: 1000000, status: 'active' }] };
++    expect(parseWalletBalanceKobo(body)).toBe(100000000);
++  });
++  it('fails safe on the old assumed shapes or missing wallet', () => {
++    expect(() => parseWalletBalanceKobo({ balance: 5 })).toThrow();
++    expect(() => parseWalletBalanceKobo({ data: { balance: 5 } })).toThrow();
++    expect(() => parseWalletBalanceKobo({ data: [{ currency: 'USD', balance: 5 }] })).toThrow();
++  });
++});
+diff --git a/apps/api/src/aggregators/vtu-ng.provider.ts b/apps/api/src/aggregators/vtu-ng.provider.ts
+index 0fc6370..5fd9573 100644
+--- a/apps/api/src/aggregators/vtu-ng.provider.ts
++++ b/apps/api/src/aggregators/vtu-ng.provider.ts
+@@ -51,6 +51,20 @@ export function parseTransactionObject(body: unknown): ProviderTransaction {
+   throw new ProviderAmbiguousError('Provider response did not match the expected transaction shape.');
+ }
+ 
++/**
++ * CONFIRMED from the real sandbox response of GET /wallet:
++ *   { data: [ { currency: 'NGN', balance: 1000000 (NAIRA), status: 'active', ... } ] }
++ * `data` is an ARRAY of wallets; pick the NGN one.
++ */
++export function parseWalletBalanceKobo(body: unknown): number {
++  const wallets = (body as any)?.data;
++  const ngn = Array.isArray(wallets)
++    ? wallets.find((w: any) => w?.currency === 'NGN' && typeof w?.balance === 'number' && Number.isFinite(w.balance))
++    : undefined;
++  if (!ngn) throw new ProviderAmbiguousError('NGN wallet balance not found in response.');
++  return toKobo(ngn.balance);
++}
++
+ /** Drop anything token-like before we persist the provider object. */
+ function sanitiseRaw(obj: Record<string, unknown>): Record<string, unknown> {
+   const blocked = /token|pin|code|secret|password|authorization/i;
+@@ -112,13 +126,9 @@ export class VtuNgProvider implements VtuAggregator {
+     return { kind: 'found', transaction: parseTransactionObject(res.body) };
+   }
+ 
+-  /** ASSUMPTION: balance (major units) is at body.balance or body.data.balance. Used for ops checks only. */
++  /** Provider (VTU.ng) float, in kobo. For operations/alerts only; never used to authorise a vendor purchase. */
+   async getBalanceKobo(): Promise<number> {
+     const res = await this.http.request('GET', VTU_NG_CONTRACT.paths.wallet);
+-    const b: any = res.body;
+-    const raw = b?.balance ?? b?.data?.balance;
+-    const n = typeof raw === 'number' ? raw : Number(raw);
+-    if (!Number.isFinite(n)) throw new ProviderAmbiguousError('Wallet balance not found in response.');
+-    return toKobo(n);
++    return parseWalletBalanceKobo(res.body);
+   }
+ }
