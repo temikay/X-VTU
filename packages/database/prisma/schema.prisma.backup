@@ -1,0 +1,339 @@
+generator client {
+  provider = "prisma-client-js"
+}
+
+datasource db {
+  provider = "postgresql"
+  url      = env("DATABASE_URL")
+}
+
+enum UserRole {
+  VENDOR
+  ADMIN
+  SUPER_ADMIN
+}
+
+enum UserStatus {
+  PENDING
+  ACTIVE
+  SUSPENDED
+  CLOSED
+}
+
+enum ApplicationStatus {
+  PENDING_REVIEW
+  APPROVED
+  REJECTED
+}
+
+enum MembershipStatus {
+  NOT_REQUIRED
+  AWAITING_PAYMENT
+  PAYMENT_PENDING
+  ACTIVE
+  SUSPENDED
+  CLOSED
+}
+
+enum PaymentStatus {
+  INITIATED
+  PENDING
+  SUCCESSFUL
+  FAILED
+  REFUNDED
+}
+
+enum RefundStatus {
+  REQUESTED
+  UNDER_REVIEW
+  APPROVED
+  REJECTED
+  PROCESSING
+  REFUNDED
+}
+
+enum WalletStatus {
+  ACTIVE
+  FROZEN
+  CLOSED
+}
+
+enum LedgerAccountType {
+  ASSET
+  LIABILITY
+  REVENUE
+  EXPENSE
+  EQUITY
+}
+
+enum LedgerEntrySide {
+  DEBIT
+  CREDIT
+}
+
+enum FundingStatus {
+  PENDING
+  VERIFIED
+  REJECTED
+}
+
+model User {
+  id                  String               @id @default(cuid())
+  fullName            String
+  email               String               @unique
+  phone               String               @unique
+  passwordHash        String
+  role                UserRole             @default(VENDOR)
+  status              UserStatus           @default(PENDING)
+  emailVerifiedAt     DateTime?
+  createdAt           DateTime             @default(now())
+  updatedAt           DateTime             @updatedAt
+  vendorProfile       VendorProfile?
+  reviewedApps        VendorApplication[]  @relation("ApplicationReviewer")
+  auditLogs           AuditLog[]
+  passwordResetTokens PasswordResetToken[]
+}
+
+model VendorProfile {
+  id                  String             @id @default(cuid())
+  userId              String             @unique
+  businessName        String
+  slug                String             @unique
+  whatsappNumber      String?
+  businessDescription String?
+  user                User               @relation(fields: [userId], references: [id])
+  application         VendorApplication?
+  membership          VendorMembership?
+  wallet              Wallet?
+  customers           Customer[]
+  transactions        VtuTransaction[]
+  walletFundings      WalletFunding[]
+  createdAt           DateTime           @default(now())
+  updatedAt           DateTime           @updatedAt
+}
+
+model VendorApplication {
+  id              String            @id @default(cuid())
+  vendorId        String            @unique
+  status          ApplicationStatus @default(PENDING_REVIEW)
+  notes           String?
+  rejectionReason String?
+  reviewedById    String?
+  submittedAt     DateTime          @default(now())
+  reviewedAt      DateTime?
+  vendor          VendorProfile     @relation(fields: [vendorId], references: [id])
+  reviewedBy      User?             @relation("ApplicationReviewer", fields: [reviewedById], references: [id])
+}
+
+model MembershipSetting {
+  id                String   @id @default(cuid())
+  activationFeeKobo Int
+  currency          String   @default("NGN")
+  isActive          Boolean  @default(true)
+  termsVersion      String   @default("1.0")
+  effectiveAt       DateTime @default(now())
+  updatedById       String?
+  createdAt         DateTime @default(now())
+  updatedAt         DateTime @updatedAt
+}
+
+model VendorMembership {
+  id          String              @id @default(cuid())
+  vendorId    String              @unique
+  status      MembershipStatus    @default(NOT_REQUIRED)
+  activatedAt DateTime?
+  suspendedAt DateTime?
+  closedAt    DateTime?
+  vendor      VendorProfile       @relation(fields: [vendorId], references: [id])
+  payments    MembershipPayment[]
+  refunds     MembershipRefund[]
+  createdAt   DateTime            @default(now())
+  updatedAt   DateTime            @updatedAt
+}
+
+model MembershipPayment {
+  id               String             @id @default(cuid())
+  membershipId     String
+  reference        String             @unique
+  amountKobo       Int
+  currency         String             @default("NGN")
+  provider         String
+  gatewayReference String?            @unique
+  status           PaymentStatus      @default(INITIATED)
+  termsVersion     String
+  verifiedAt       DateTime?
+  rawProviderData  Json?
+  membership       VendorMembership   @relation(fields: [membershipId], references: [id])
+  refunds          MembershipRefund[]
+  createdAt        DateTime           @default(now())
+  updatedAt        DateTime           @updatedAt
+
+  @@index([membershipId, status])
+}
+
+model MembershipRefund {
+  id                  String            @id @default(cuid())
+  membershipId        String
+  membershipPaymentId String
+  amountKobo          Int
+  reason              String
+  decisionNote        String?
+  status              RefundStatus      @default(REQUESTED)
+  requestedAt         DateTime          @default(now())
+  decidedAt           DateTime?
+  decidedById         String?
+  refundReference     String?           @unique
+  membership          VendorMembership  @relation(fields: [membershipId], references: [id])
+  payment             MembershipPayment @relation(fields: [membershipPaymentId], references: [id])
+
+  @@index([status, requestedAt])
+}
+
+model Wallet {
+  id                   String        @id @default(cuid())
+  vendorId             String        @unique
+  currency             String        @default("NGN")
+  availableBalanceKobo Int           @default(0)
+  status               WalletStatus  @default(ACTIVE)
+  vendor               VendorProfile @relation(fields: [vendorId], references: [id])
+  createdAt            DateTime      @default(now())
+  updatedAt            DateTime      @updatedAt
+}
+
+model LedgerAccount {
+  id        String            @id @default(cuid())
+  code      String            @unique
+  name      String
+  type      LedgerAccountType
+  currency  String            @default("NGN")
+  entries   LedgerEntry[]
+  createdAt DateTime          @default(now())
+}
+
+model LedgerTransaction {
+  id          String        @id @default(cuid())
+  reference   String        @unique
+  description String
+  sourceType  String
+  sourceId    String
+  entries     LedgerEntry[]
+  createdAt   DateTime      @default(now())
+
+  @@index([sourceType, sourceId])
+}
+
+model LedgerEntry {
+  id            String            @id @default(cuid())
+  transactionId String
+  accountId     String
+  side          LedgerEntrySide
+  amountKobo    Int
+  transaction   LedgerTransaction @relation(fields: [transactionId], references: [id])
+  account       LedgerAccount     @relation(fields: [accountId], references: [id])
+  createdAt     DateTime          @default(now())
+
+  @@index([accountId, createdAt])
+}
+
+model PaymentWebhookEvent {
+  id              String    @id @default(cuid())
+  provider        String
+  eventId         String
+  eventType       String
+  payload         Json
+  processedAt     DateTime?
+  processingError String?
+  createdAt       DateTime  @default(now())
+
+  @@unique([provider, eventId])
+}
+
+model Customer {
+  id          String        @id @default(cuid())
+  vendorId    String
+  name        String?
+  phoneNumber String
+  vendor      VendorProfile @relation(fields: [vendorId], references: [id])
+  createdAt   DateTime      @default(now())
+
+  @@unique([vendorId, phoneNumber])
+}
+
+model VtuTransaction {
+  id                String   @id @default(cuid())
+  vendorId          String
+  reference         String   @unique
+  idempotencyKey    String?
+  serviceType       String
+  recipient         String
+  wholesaleCostKobo Int
+  sellingPriceKobo  Int
+  profitKobo        Int
+  status            String
+  providerReference String?
+  providerResponse  Json?
+  failureReason     String?
+  completedAt       DateTime?
+  reversedAt        DateTime?
+  // --- provider integration (additive) ---
+  // Our own UUID sent to the aggregator as its Idempotency-Key. Never the vendor's key.
+  providerRequestId String?  @unique
+  network           String?
+  productCode       String?
+  providerStatus    String?
+  lastVerifiedAt    DateTime?
+  vendor            VendorProfile @relation(fields: [vendorId], references: [id])
+  createdAt         DateTime @default(now())
+  updatedAt         DateTime @updatedAt
+
+  @@unique([vendorId, idempotencyKey])
+  @@index([vendorId, createdAt])
+  @@index([vendorId, status, createdAt])
+  @@index([status, createdAt])
+}
+
+model AuditLog {
+  id           String   @id @default(cuid())
+  actorId      String?
+  action       String
+  resourceType String
+  resourceId   String
+  metadata     Json?
+  actor        User?    @relation(fields: [actorId], references: [id])
+  createdAt    DateTime @default(now())
+
+  @@index([resourceType, resourceId])
+}
+
+model PasswordResetToken {
+  id        String    @id @default(cuid())
+  userId    String
+  tokenHash String    @unique
+  expiresAt DateTime
+  usedAt    DateTime?
+  createdAt DateTime  @default(now())
+
+  user User @relation(fields: [userId], references: [id], onDelete: Cascade)
+
+  @@index([userId])
+  @@index([expiresAt])
+}
+
+model WalletFunding {
+  id               String        @id @default(cuid())
+  vendorId         String
+  reference        String        @unique
+  amountKobo       Int
+  currency         String        @default("NGN")
+  status           PaymentStatus @default(INITIATED)
+  gatewayReference String?       @unique
+  verifiedAt       DateTime?
+  creditedAt       DateTime?
+  rawProviderData  Json?
+  vendor           VendorProfile @relation(fields: [vendorId], references: [id])
+  createdAt        DateTime      @default(now())
+  updatedAt        DateTime      @updatedAt
+
+  @@index([vendorId, createdAt])
+  @@index([status, createdAt])
+}

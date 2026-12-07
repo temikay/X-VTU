@@ -52,6 +52,14 @@ enum RefundStatus {
   REFUNDED
 }
 
+enum VtuReversalRequestStatus {
+  OPEN
+  UNDER_REVIEW
+  RESOLVED_REFUNDED
+  REJECTED
+  CLOSED_NO_REFUND
+}
+
 enum WalletStatus {
   ACTIVE
   FROZEN
@@ -90,6 +98,7 @@ model User {
   updatedAt           DateTime             @updatedAt
   vendorProfile       VendorProfile?
   reviewedApps        VendorApplication[]  @relation("ApplicationReviewer")
+  reviewedVtuReversalRequests VtuReversalRequest[] @relation("VtuReversalReviewer")
   auditLogs           AuditLog[]
   passwordResetTokens PasswordResetToken[]
 }
@@ -107,6 +116,7 @@ model VendorProfile {
   wallet              Wallet?
   customers           Customer[]
   transactions        VtuTransaction[]
+  reversalRequests    VtuReversalRequest[]
   walletFundings      WalletFunding[]
   createdAt           DateTime           @default(now())
   updatedAt           DateTime           @updatedAt
@@ -286,6 +296,7 @@ model VtuTransaction {
   createdAt         DateTime @default(now())
   updatedAt         DateTime @updatedAt
 
+  reversalRequests   VtuReversalRequest[]
   @@unique([vendorId, idempotencyKey])
   @@index([vendorId, createdAt])
   @@index([vendorId, status, createdAt])
@@ -335,5 +346,28 @@ model WalletFunding {
   updatedAt        DateTime      @updatedAt
 
   @@index([vendorId, createdAt])
+  @@index([status, createdAt])
+}
+
+model VtuReversalRequest {
+  id            String                   @id @default(cuid())
+  vendorId      String
+  transactionId String                   @unique
+  reason        String
+  message       String?
+  status        VtuReversalRequestStatus @default(OPEN)
+  adminNote     String?
+  reviewedById  String?
+  reviewedAt    DateTime?
+  resolvedAt    DateTime?
+
+  vendor      VendorProfile  @relation(fields: [vendorId], references: [id])
+  transaction VtuTransaction @relation(fields: [transactionId], references: [id])
+  reviewedBy  User?          @relation("VtuReversalReviewer", fields: [reviewedById], references: [id])
+
+  createdAt DateTime @default(now())
+  updatedAt DateTime @updatedAt
+
+  @@index([vendorId, status, createdAt])
   @@index([status, createdAt])
 }

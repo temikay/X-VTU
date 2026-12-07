@@ -1,3 +1,4 @@
+
 'use client';
 
 import '@fontsource/lato/400.css';
@@ -16,6 +17,8 @@ const NAV: NavItem[] = [
   { label: 'Overview', short: 'Home', href: '/vendor/dashboard', icon: 'home', mobile: true },
   { label: 'Buy Airtime', short: 'Airtime', href: '/vendor/airtime', icon: 'airtime', mobile: true },
   { label: 'Buy Data', short: 'Data', href: '/vendor/data', icon: 'data', mobile: true },
+  { label: 'Buy Electricity', short: 'Electricity', href: '/vendor/electricity', icon: 'fund', mobile: true },
+  { label: 'Cable TV', short: 'Cable TV', href: '/vendor/cable-tv', icon: 'data', mobile: true },
   { label: 'Transactions', short: 'History', href: '/vendor/transactions', icon: 'history', mobile: true },
   { label: 'My Wallet', short: 'Wallet', href: '/vendor/wallet', icon: 'wallet', mobile: true },
   { label: 'Fund Wallet', short: 'Fund', href: '/vendor/fund', icon: 'fund', mobile: false },

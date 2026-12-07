@@ -1,4 +1,4 @@
-import 'reflect-metadata';
+﻿import 'reflect-metadata';
 import { ValidationPipe } from '@nestjs/common';
 import { NestFactory } from '@nestjs/core';
 import { ConfigService } from '@nestjs/config';
@@ -31,7 +31,7 @@ async function bootstrap() {
       }
     },
     methods: ['GET', 'POST', 'PUT', 'PATCH', 'DELETE', 'OPTIONS'],
-    allowedHeaders: ['Content-Type', 'Authorization'],
+    allowedHeaders: ['Content-Type', 'Authorization', 'Idempotency-Key'],
     credentials: true,
   });
 
@@ -45,7 +45,13 @@ async function bootstrap() {
     }),
   );
 
-  const port = config.get<number>('API_PORT', 4000);
+  const port = Number(
+    config.get<string>('PORT') ||
+    config.get<string>('API_PORT', '4000'),
+  );
+  if (!Number.isInteger(port) || port <= 0 || port > 65535) {
+    throw new Error('Invalid API listening port.');
+  }
   await app.listen(port, '0.0.0.0');
 
   console.log(`X-VTU API running on port ${port}`);
