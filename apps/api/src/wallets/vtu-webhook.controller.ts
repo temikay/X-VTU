@@ -1,4 +1,4 @@
-import {
+﻿import {
   BadRequestException,
   Controller,
   Headers,
@@ -16,6 +16,23 @@ import { Prisma } from '@prisma/client';
 import { PrismaService } from '../common/prisma.service';
 import { WalletsService } from './wallets.service';
 
+function sanitiseWebhookPayload(value: unknown): unknown {
+  const blocked = /token|pin|code|secret|password|authorization/i;
+
+  if (Array.isArray(value)) {
+    return value.map((item) => sanitiseWebhookPayload(item));
+  }
+
+  if (value !== null && typeof value === 'object') {
+    const entries = Object.entries(value as Record<string, unknown>)
+      .filter(([key]) => !blocked.test(key))
+      .map(([key, nested]) => [key, sanitiseWebhookPayload(nested)]);
+
+    return Object.fromEntries(entries);
+  }
+
+  return value;
+}
 @Controller('vtu')
 export class VtuWebhookController {
   private readonly logger = new Logger(VtuWebhookController.name);
@@ -90,7 +107,7 @@ export class VtuWebhookController {
           provider: 'VTUNG',
           eventId,
           eventType,
-          payload: event as Prisma.InputJsonValue,
+          payload: sanitiseWebhookPayload(event) as Prisma.InputJsonValue,
         },
       });
     } catch (error: any) {

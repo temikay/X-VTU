@@ -641,15 +641,21 @@ export class WalletsService {
       throw new BadRequestException('Webhook transaction identifiers are missing.');
     }
 
-    if (
-      typeof providerData.status === 'string' &&
-      providerData.status.toLowerCase() !== outcome
-    ) {
-      // Event name is the signed authority; log disagreement for investigation.
-      this.logger.warn(
-        `VTU webhook ${event?.id}: event ${eventType} but data.status=${providerData.status}`,
-      );
-    }
+const providerStatus =
+  typeof providerData.status === 'string'
+    ? providerData.status
+    : typeof providerData.status?.value === 'string'
+      ? providerData.status.value
+      : undefined;
+
+if (
+  providerStatus &&
+  providerStatus.toLowerCase() !== outcome
+) {
+  this.logger.warn(
+    `VTU webhook ${event?.id}: event ${eventType} but data.status=${providerStatus}`,
+  );
+}
 
     const result = await this.applyProviderOutcome({
       match: { providerRequestId, providerReference },

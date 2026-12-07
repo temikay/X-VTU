@@ -36,11 +36,26 @@ const STATUS_MAP: Record<string, ProviderOutcome> = {
   cancelled: 'cancelled',
 };
 
-function sanitiseRaw(obj: Record<string, unknown>): Record<string, unknown> {
+function sanitiseValue(value: unknown): unknown {
   const blocked = /token|pin|code|secret|password|authorization/i;
-  return Object.fromEntries(
-    Object.entries(obj).filter(([key]) => !blocked.test(key)),
-  );
+
+  if (Array.isArray(value)) {
+    return value.map((item) => sanitiseValue(item));
+  }
+
+  if (value !== null && typeof value === 'object') {
+    const entries = Object.entries(value as Record<string, unknown>)
+      .filter(([key]) => !blocked.test(key))
+      .map(([key, nested]) => [key, sanitiseValue(nested)]);
+
+    return Object.fromEntries(entries);
+  }
+
+  return value;
+}
+
+function sanitiseRaw(obj: Record<string, unknown>): Record<string, unknown> {
+  return sanitiseValue(obj) as Record<string, unknown>;
 }
 
 export function parseTransactionObject(body: unknown): ProviderTransaction {
