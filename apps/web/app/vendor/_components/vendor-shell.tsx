@@ -5,7 +5,7 @@ import '@fontsource/lato/400.css';
 import '@fontsource/lato/700.css';
 import '@fontsource/lato/900.css';
 import './vendor-ui.css';
-import { ReactNode, useCallback, useEffect, useState } from 'react';
+import { ReactNode, useCallback, useEffect, useRef, useState } from 'react';
 import Link from 'next/link';
 import { usePathname, useRouter } from 'next/navigation';
 import Icon, { IconName } from './icons';
@@ -33,6 +33,8 @@ export default function VendorShell({ title, children }: { title: string; childr
   const [loggingOut, setLoggingOut] = useState(false);
   const { showBalance, toggleBalance } = useWalletVisibility();
   const [moreOpen, setMoreOpen] = useState(false);
+  const moreMenuRef = useRef<HTMLDivElement>(null);
+  const moreTriggerRef = useRef<HTMLButtonElement>(null);
 
   const loadBalance = useCallback(() => {
     fetch('/api/vtu/wallets/me', { cache: 'no-store' })
@@ -70,6 +72,29 @@ export default function VendorShell({ title, children }: { title: string; childr
     useEffect(() => {
     setMoreOpen(false);
   }, [pathname]);
+  
+  
+  useEffect(() => {
+  if (!moreOpen) return;
+
+  const handleOutsideClick = (event: PointerEvent) => {
+    const target = event.target;
+
+    if (
+      target instanceof Node &&
+      !moreMenuRef.current?.contains(target) &&
+      !moreTriggerRef.current?.contains(target)
+    ) {
+      setMoreOpen(false);
+    }
+  };
+
+  document.addEventListener('pointerdown', handleOutsideClick);
+
+  return () => {
+    document.removeEventListener('pointerdown', handleOutsideClick);
+  };
+  }, [moreOpen]);
 
   async function logout() {
     if (loggingOut) return;
@@ -161,8 +186,9 @@ export default function VendorShell({ title, children }: { title: string; childr
             {item.short}
           </Link>
         ))}
-      
+
         <button
+          ref={moreTriggerRef}
           type="button"
           className={`xv-tab xv-more-trigger ${moreIsActive || moreOpen ? 'active' : ''}`}
           onClick={() => setMoreOpen((open) => !open)}
@@ -174,7 +200,7 @@ export default function VendorShell({ title, children }: { title: string; childr
         </button>
       
         {moreOpen && (
-          <div className="xv-more-menu" id="xv-more-menu">
+          <div className="xv-more-menu" id="xv-more-menu" ref={moreMenuRef}>
             {moreMobileNav.map((item) => (
               <Link
                 key={item.href}
