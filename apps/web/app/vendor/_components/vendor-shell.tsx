@@ -32,6 +32,7 @@ export default function VendorShell({ title, children }: { title: string; childr
   const [balance, setBalance] = useState<number | null>(null);
   const [loggingOut, setLoggingOut] = useState(false);
   const { showBalance, toggleBalance } = useWalletVisibility();
+  const [moreOpen, setMoreOpen] = useState(false);
 
   const loadBalance = useCallback(() => {
     fetch('/api/vtu/wallets/me', { cache: 'no-store' })
@@ -66,6 +67,9 @@ export default function VendorShell({ title, children }: { title: string; childr
       document.removeEventListener('visibilitychange', onFocus);
     };
   }, [loadBalance, pathname]);
+    useEffect(() => {
+    setMoreOpen(false);
+  }, [pathname]);
 
   async function logout() {
     if (loggingOut) return;
@@ -80,6 +84,19 @@ export default function VendorShell({ title, children }: { title: string; childr
 
   const firstName = name.split(/\s+/)[0] || 'Vendor';
   const isActive = (href: string) => pathname === href || pathname.startsWith(`${href}/`);
+  const primaryMobileNav = NAV.filter((item) =>
+    ['/vendor/dashboard', '/vendor/airtime', '/vendor/data', '/vendor/wallet'].includes(item.href)
+      );
+
+  const moreMobileNav: NavItem[] = [
+    { label: 'Buy Electricity', short: 'Electricity', href: '/vendor/electricity', icon: 'fund', mobile: true },
+    { label: 'Cable TV', short: 'Cable TV', href: '/vendor/cable-tv', icon: 'data', mobile: true },
+    { label: 'Transactions', short: 'History', href: '/vendor/transactions', icon: 'history', mobile: true },
+    { label: 'Fund Wallet', short: 'Fund Wallet', href: '/vendor/fund', icon: 'fund', mobile: false },
+  ];
+  
+
+  const moreIsActive = moreMobileNav.some((item) => isActive(item.href));
 
   return (
     <div className="xv-app">
@@ -134,12 +151,42 @@ export default function VendorShell({ title, children }: { title: string; childr
       </main>
 
       <nav className="xv-bottom" aria-label="Primary">
-        {NAV.filter((n) => n.mobile).map((item) => (
-          <Link key={item.href} href={item.href} className={`xv-tab ${isActive(item.href) ? 'active' : ''}`}>
+        {primaryMobileNav.map((item) => (
+          <Link
+            key={item.href}
+            href={item.href}
+            className={`xv-tab ${isActive(item.href) ? 'active' : ''}`}
+          >
             <Icon name={item.icon} size={22} />
             {item.short}
           </Link>
         ))}
+      
+        <button
+          type="button"
+          className={`xv-tab xv-more-trigger ${moreIsActive || moreOpen ? 'active' : ''}`}
+          onClick={() => setMoreOpen((open) => !open)}
+          aria-expanded={moreOpen}
+          aria-controls="xv-more-menu"
+        >
+          <Icon name="more" size={22} />
+          More
+        </button>
+      
+        {moreOpen && (
+          <div className="xv-more-menu" id="xv-more-menu">
+            {moreMobileNav.map((item) => (
+              <Link
+                key={item.href}
+                href={item.href}
+                className={isActive(item.href) ? 'active' : ''}
+              >
+                <Icon name={item.icon} size={19} />
+                {item.label}
+              </Link>
+            ))}
+          </div>
+        )}
       </nav>
     </div>
   );

@@ -2,7 +2,7 @@
 
 export type IconName =
   | 'home' | 'airtime' | 'data' | 'history' | 'wallet' | 'fund' | 'logout'
-  | 'in' | 'out' | 'check' | 'cross' | 'clock' | 'refresh' | 'chevron' | 'lock' | 'eye' | 'eye-off';
+  | 'in' | 'out' | 'check' | 'cross' | 'clock' | 'refresh' | 'chevron' | 'lock' | 'eye' | 'eye-off' | 'more';
 
 const paths: Record<IconName, ReactElement> = {
   home: (<><rect width="7" height="9" x="3" y="3" rx="1.5" /><rect width="7" height="5" x="14" y="3" rx="1.5" /><rect width="7" height="9" x="14" y="12" rx="1.5" /><rect width="7" height="5" x="3" y="16" rx="1.5" /></>),
@@ -22,6 +22,7 @@ const paths: Record<IconName, ReactElement> = {
   lock: (<><rect width="18" height="11" x="3" y="11" rx="2" /><path d="M7 11V7a5 5 0 0 1 10 0v4" /></>),
   eye: (<><path d="M2 12s3.6-7 10-7 10 7 10 7-3.6 7-10 7-10-7-10-7Z" /><circle cx="12" cy="12" r="3" /></>),
   'eye-off': (<><path d="m3 3 18 18" /><path d="M10.6 10.6a2 2 0 0 0 2.8 2.8" /><path d="M9.9 5.2A11 11 0 0 1 12 5c6.4 0 10 7 10 7a14 14 0 0 1-3 3.8" /><path d="M6.6 6.6C3.6 8.5 2 12 2 12s3.6 7 10 7a10 10 0 0 0 4-.8" /></>),
+  more: (<><circle cx="5" cy="12" r="1" /><circle cx="12" cy="12" r="1" /><circle cx="19" cy="12" r="1" /></>),
 };
 
 export default function Icon({ name, size = 22, ...rest }: { name: IconName; size?: number } & SVGProps<SVGSVGElement>) {
