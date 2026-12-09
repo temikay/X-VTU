@@ -106,7 +106,7 @@ export default function PurchaseClient({ mode }: { mode: 'airtime' | 'data' }) {
     if (!PHONE_PATTERN.test(phone)) return 'Enter a valid 11-digit Nigerian phone number.';
     if (mode === 'airtime') {
       const n = Number(amount);
-      if (!Number.isInteger(n) || n < 50 || n > 50000) return 'Enter a whole amount between â‚¦50 and â‚¦50,000.';
+      if (!Number.isInteger(n) || n < 50 || n > 50000) return 'Enter a whole amount between ₦50 and ₦50,000.';
     } else if (!plan) return 'Select a data plan.';
     if (balance !== null && price > balance) return 'Your wallet balance is too low for this purchase.';
     return '';
@@ -206,14 +206,14 @@ export default function PurchaseClient({ mode }: { mode: 'airtime' | 'data' }) {
               <>
                 <label className="xv-field-label" htmlFor="amount">Amount</label>
                 <div className="xv-amount">
-                  <b>â‚¦</b>
+                  <b>₦</b>
                   <input id="amount" inputMode="numeric" placeholder="0" value={amount}
                     onChange={(e) => { setError(''); setAmount(e.target.value.replace(/\D/g, '').slice(0, 6)); }} />
                 </div>
                 <div className="xv-chips">
                   {AMOUNTS.map((a) => (
                     <button key={a} type="button" className={`xv-chip ${Number(amount) === a ? 'on' : ''}`} onClick={() => { setError(''); setAmount(String(a)); }}>
-                      â‚¦{a.toLocaleString('en-NG')}
+                      ₦{a.toLocaleString('en-NG')}
                     </button>
                   ))}
                 </div>
