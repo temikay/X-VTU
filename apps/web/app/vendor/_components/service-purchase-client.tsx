@@ -6,6 +6,7 @@ import Link from 'next/link';
 import { useRouter } from 'next/navigation';
 import VendorShell from './vendor-shell';
 import Icon from './icons';
+import { useWalletVisibility } from './use-wallet-visibility';
 import {
   Purchase,
   describeStatus,
@@ -71,8 +72,7 @@ export default function ServicePurchaseClient({
 }: {
   mode: Mode;
 }) {
-  const router = useRouter();
-
+  const router = useRouter();  const { showBalance } = useWalletVisibility();
   const [step, setStep] = useState<Step>('form');
   const [balance, setBalance] = useState<number | null>(null);
   const [submitting, setSubmitting] = useState(false);
@@ -364,7 +364,7 @@ export default function ServicePurchaseClient({
       const amount = Number(electricityAmount);
 
       if (!Number.isInteger(amount) || amount < 100 || amount > 1_000_000) {
-        return 'Enter a whole amount between ₦100 and ₦1,000,000.';
+        return 'Enter a whole amount between â‚¦100 and â‚¦1,000,000.';
       }
 
       const minimum = money(meterVerification.minimum_purchase_amount);
@@ -599,7 +599,7 @@ export default function ServicePurchaseClient({
                     onClick={verifyDetails}
                     disabled={verifying || catalogLoading || !disco}
                   >
-                    {verifying ? 'Verifying meter…' : 'Verify meter'}
+                    {verifying ? 'Verifying meterâ€¦' : 'Verify meter'}
                   </button>
                 )}
 
@@ -610,7 +610,7 @@ export default function ServicePurchaseClient({
                     </label>
 
                     <div className="xv-amount">
-                      <b>₦</b>
+                      <b>â‚¦</b>
                       <input
                         id="electricityAmount"
                         inputMode="numeric"
@@ -631,7 +631,7 @@ export default function ServicePurchaseClient({
                           className={`xv-chip ${Number(electricityAmount) === amount ? 'on' : ''}`}
                           onClick={() => setElectricityAmount(String(amount))}
                         >
-                          ₦{amount.toLocaleString('en-NG')}
+                          â‚¦{amount.toLocaleString('en-NG')}
                         </button>
                       ))}
                     </div>
@@ -712,7 +712,7 @@ export default function ServicePurchaseClient({
                     onClick={verifyDetails}
                     disabled={verifying || catalogLoading || !provider}
                   >
-                    {verifying ? 'Verifying smartcard…' : 'Verify smartcard'}
+                    {verifying ? 'Verifying smartcardâ€¦' : 'Verify smartcard'}
                   </button>
                 )}
 
@@ -754,7 +754,7 @@ export default function ServicePurchaseClient({
                         </label>
 
                         {packagesLoading ? (
-                          <div className="xv-empty">Loading packages…</div>
+                          <div className="xv-empty">Loading packagesâ€¦</div>
                         ) : packages.length === 0 ? (
                           <div className="xv-empty">
                             No packages are available for this provider.
@@ -802,7 +802,7 @@ export default function ServicePurchaseClient({
 
             {balance !== null && (
               <p className="xv-note" style={{ justifyContent: 'flex-start' }}>
-                Wallet balance: <b>&nbsp;{naira(balance)}</b>
+                Wallet balance: <b>&nbsp;{showBalance ? naira(balance) : '••••••'}</b>
               </p>
             )}
 
@@ -848,7 +848,7 @@ export default function ServicePurchaseClient({
                 </>
               )}
               <div><dt>Amount</dt><dd>{naira(price)}</dd></div>
-              <div><dt>Wallet balance</dt><dd>{balance === null ? 'Loading…' : naira(balance)}</dd></div>
+              <div><dt>Wallet balance</dt><dd>{balance === null ? 'Loading…' : showBalance ? naira(balance) : '••••••'}</dd></div>
             </dl>
 
             {error && <div className="xv-alert failed">{error}</div>}
@@ -872,7 +872,7 @@ export default function ServicePurchaseClient({
                 disabled={submitting}
                 style={{ flex: 2 }}
               >
-                {submitting ? 'Processing…' : `Pay ${naira(price).replace('.00', '')}`}
+                {submitting ? 'Processingâ€¦' : `Pay ${naira(price).replace('.00', '')}`}
               </button>
             </div>
           </section>
@@ -918,3 +918,4 @@ export default function ServicePurchaseClient({
     </VendorShell>
   );
 }
+

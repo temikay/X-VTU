@@ -5,6 +5,7 @@ import Link from 'next/link';
 import { useRouter } from 'next/navigation';
 import VendorShell from './vendor-shell';
 import Icon from './icons';
+import { useWalletVisibility } from './use-wallet-visibility';
 import { NETWORKS, PHONE_PATTERN, Purchase, describeStatus, naira, readError, refreshBalance } from './vtu-utils';
 
 type Plan = { code: string; name: string; priceNaira: number; validity?: string };
@@ -19,8 +20,7 @@ const BRAND: Record<string, { short: string; color: string }> = {
 };
 
 export default function PurchaseClient({ mode }: { mode: 'airtime' | 'data' }) {
-  const router = useRouter();
-  const [network, setNetwork] = useState('MTN');
+  const router = useRouter();  const { showBalance } = useWalletVisibility();  const [network, setNetwork] = useState('MTN');
   const [phone, setPhone] = useState('');
   const [amount, setAmount] = useState('');
   const [plans, setPlans] = useState<Plan[] | null>(null);
@@ -106,7 +106,7 @@ export default function PurchaseClient({ mode }: { mode: 'airtime' | 'data' }) {
     if (!PHONE_PATTERN.test(phone)) return 'Enter a valid 11-digit Nigerian phone number.';
     if (mode === 'airtime') {
       const n = Number(amount);
-      if (!Number.isInteger(n) || n < 50 || n > 50000) return 'Enter a whole amount between ₦50 and ₦50,000.';
+      if (!Number.isInteger(n) || n < 50 || n > 50000) return 'Enter a whole amount between â‚¦50 and â‚¦50,000.';
     } else if (!plan) return 'Select a data plan.';
     if (balance !== null && price > balance) return 'Your wallet balance is too low for this purchase.';
     return '';
@@ -206,14 +206,14 @@ export default function PurchaseClient({ mode }: { mode: 'airtime' | 'data' }) {
               <>
                 <label className="xv-field-label" htmlFor="amount">Amount</label>
                 <div className="xv-amount">
-                  <b>₦</b>
+                  <b>â‚¦</b>
                   <input id="amount" inputMode="numeric" placeholder="0" value={amount}
                     onChange={(e) => { setError(''); setAmount(e.target.value.replace(/\D/g, '').slice(0, 6)); }} />
                 </div>
                 <div className="xv-chips">
                   {AMOUNTS.map((a) => (
                     <button key={a} type="button" className={`xv-chip ${Number(amount) === a ? 'on' : ''}`} onClick={() => { setError(''); setAmount(String(a)); }}>
-                      ₦{a.toLocaleString('en-NG')}
+                      â‚¦{a.toLocaleString('en-NG')}
                     </button>
                   ))}
                 </div>
@@ -235,7 +235,7 @@ export default function PurchaseClient({ mode }: { mode: 'airtime' | 'data' }) {
               </>
             )}
 
-            {balance !== null && <p className="xv-note" style={{ justifyContent: 'flex-start' }}>Wallet balance: <b>&nbsp;{naira(balance)}</b></p>}
+            {balance !== null && <p className="xv-note" style={{ justifyContent: 'flex-start' }}>Wallet balance: <b>&nbsp;{showBalance ? naira(balance) : '••••••'}</b></p>}
             {error && <div className="xv-alert failed">{error}</div>}
             <button className="xv-btn primary block" style={{ marginTop: 6 }} onClick={review}>Review purchase</button>
           </section>
@@ -254,7 +254,7 @@ export default function PurchaseClient({ mode }: { mode: 'airtime' | 'data' }) {
             <div className="xv-btnrow">
               <button className="xv-btn soft" onClick={() => { setError(''); setStep('form'); }} disabled={submitting}>Back</button>
               <button className="xv-btn primary" onClick={confirm} disabled={submitting} style={{ flex: 2 }}>
-                {submitting ? 'Processing…' : `Pay ${naira(price).replace('.00', '')}`}
+                {submitting ? 'Processingâ€¦' : `Pay ${naira(price).replace('.00', '')}`}
               </button>
             </div>
           </section>

@@ -1,4 +1,5 @@
-import {
+﻿import {
+  BadRequestException,
   ConflictException,
   Injectable,
   NotFoundException,
@@ -141,80 +142,157 @@ export class VendorsService {
     return vendor;
   }
 
-  async getDashboard(vendorId: string) {
-    const [vendor, wallet, totalTransactions, successfulTransactions, pendingTransactions, recentTransactions, sales] =
-      await Promise.all([
-        this.prisma.vendorProfile.findUnique({
-          where: { id: vendorId },
-          select: {
-            id: true,
-            businessName: true,
-            slug: true,
-            user: {
-              select: {
-                fullName: true,
-              },
+  private parseDashboardDateRange(startDate?: string, endDate?: string) {
+    if (!startDate && !endDate) return undefined;
+
+    const parseDate = (value: string) => {
+      if (!/^\d{4}-\d{2}-\d{2}$/.test(value)) {
+        throw new BadRequestException('Dates must use YYYY-MM-DD format.');
+      }
+
+      const [year, month, day] = value.split('-').map(Number);
+      const date = new Date(Date.UTC(year, month - 1, day));
+
+      if (
+        date.getUTCFullYear() !== year ||
+        date.getUTCMonth() !== month - 1 ||
+        date.getUTCDate() !== day
+      ) {
+        throw new BadRequestException('Invalid dashboard date.');
+      }
+
+      // Nigeria uses WAT (UTC+1).
+      return date.getTime() - 60 * 60 * 1000;
+    };
+
+    const start = startDate ? parseDate(startDate) : undefined;
+    const end = endDate ? parseDate(endDate) : undefined;
+
+    if (start !== undefined && end !== undefined && start > end) {
+      throw new BadRequestException('Start date cannot be after end date.');
+    }
+
+    return {
+      ...(start !== undefined ? { gte: new Date(start) } : {}),
+      ...(end !== undefined
+        ? { lt: new Date(end + 24 * 60 * 60 * 1000) }
+        : {}),
+    };
+  }
+
+  async getDashboard(
+    vendorId: string,
+    startDate?: string,
+    endDate?: string,
+  ) {
+    const dateRange = this.parseDashboardDateRange(startDate, endDate);
+
+    const transactionWhere = {
+      vendorId,
+      ...(dateRange ? { createdAt: dateRange } : {}),
+    };
+
+    const fundingWhere = {
+      vendorId,
+      status: 'SUCCESSFUL' as const,
+      creditedAt: {
+        not: null,
+        ...(dateRange ?? {}),
+      },
+    };
+
+    const [
+      vendor,
+      wallet,
+      totalTransactions,
+      successfulTransactions,
+      pendingTransactions,
+      recentTransactions,
+      sales,
+      walletFunding,
+    ] = await Promise.all([
+      this.prisma.vendorProfile.findUnique({
+        where: { id: vendorId },
+        select: {
+          id: true,
+          businessName: true,
+          slug: true,
+          user: {
+            select: {
+              fullName: true,
             },
-            membership: {
-              select: {
-                status: true,
-              },
+          },
+          membership: {
+            select: {
+              status: true,
             },
           },
-        }),
+        },
+      }),
 
-        this.prisma.wallet.findUnique({
-          where: { vendorId },
-          select: {
-            availableBalanceKobo: true,
-            currency: true,
-            status: true,
-          },
-        }),
+      this.prisma.wallet.findUnique({
+        where: { vendorId },
+        select: {
+          availableBalanceKobo: true,
+          currency: true,
+          status: true,
+        },
+      }),
 
-        this.prisma.vtuTransaction.count({
-          where: { vendorId },
-        }),
+      this.prisma.vtuTransaction.count({
+        where: transactionWhere,
+      }),
 
-        this.prisma.vtuTransaction.count({
-          where: { vendorId, status: 'SUCCESSFUL' },
-        }),
+      this.prisma.vtuTransaction.count({
+        where: { ...transactionWhere, status: 'SUCCESSFUL' },
+      }),
 
-        this.prisma.vtuTransaction.count({
-          where: { vendorId, status: 'PENDING' },
-        }),
+      this.prisma.vtuTransaction.count({
+        where: { ...transactionWhere, status: 'PENDING' },
+      }),
 
-        this.prisma.vtuTransaction.findMany({
-          where: { vendorId },
-          orderBy: { createdAt: 'desc' },
-          take: 5,
-          select: {
-            id: true,
-            reference: true,
-            serviceType: true,
-            recipient: true,
-            sellingPriceKobo: true,
-            profitKobo: true,
-            status: true,
-            createdAt: true,
-          },
-        }),
+      this.prisma.vtuTransaction.findMany({
+        where: transactionWhere,
+        orderBy: { createdAt: 'desc' },
+        take: 5,
+        select: {
+          id: true,
+          reference: true,
+          serviceType: true,
+          recipient: true,
+          sellingPriceKobo: true,
+          profitKobo: true,
+          status: true,
+          createdAt: true,
+        },
+      }),
 
-        this.prisma.vtuTransaction.aggregate({
-          where: {
-            vendorId,
-            status: 'SUCCESSFUL',
-          },
-          _sum: {
-            sellingPriceKobo: true,
-            profitKobo: true,
-          },
-        }),
-      ]);
+      this.prisma.vtuTransaction.aggregate({
+        where: {
+          ...transactionWhere,
+          status: 'SUCCESSFUL',
+        },
+        _sum: {
+          sellingPriceKobo: true,
+          profitKobo: true,
+        },
+      }),
+
+      this.prisma.walletFunding.aggregate({
+        where: fundingWhere,
+        _sum: {
+          amountKobo: true,
+        },
+      }),
+    ]);
 
     if (!vendor) {
       throw new NotFoundException('Vendor profile not found.');
     }
+
+    const totalSalesKobo = sales._sum.sellingPriceKobo ?? 0;
+    const totalProfitKobo = sales._sum.profitKobo ?? 0;
+    const totalWalletFundingKobo = walletFunding._sum.amountKobo ?? 0;
 
     return {
       vendor,
@@ -228,12 +306,20 @@ export class VendorsService {
         totalTransactions,
         successfulTransactions,
         pendingTransactions,
-        totalSalesKobo: sales._sum.sellingPriceKobo ?? 0,
-        totalProfitKobo: sales._sum.profitKobo ?? 0,
-        totalSalesNaira: (sales._sum.sellingPriceKobo ?? 0) / 100,
-        totalProfitNaira: (sales._sum.profitKobo ?? 0) / 100,
+        totalSalesKobo,
+        totalProfitKobo,
+        totalSalesNaira: totalSalesKobo / 100,
+        totalProfitNaira: totalProfitKobo / 100,
+        totalWalletFundingKobo,
+        totalWalletFundingNaira: totalWalletFundingKobo / 100,
+      },
+      dateRange: {
+        startDate: startDate ?? null,
+        endDate: endDate ?? null,
+        timezone: 'Africa/Lagos',
       },
       recentTransactions,
     };
   }
 }
+

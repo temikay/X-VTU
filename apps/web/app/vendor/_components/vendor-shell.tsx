@@ -1,4 +1,4 @@
-
+﻿
 'use client';
 
 import '@fontsource/lato/400.css';
@@ -10,6 +10,7 @@ import Link from 'next/link';
 import { usePathname, useRouter } from 'next/navigation';
 import Icon, { IconName } from './icons';
 import { naira } from './vtu-utils';
+import { useWalletVisibility } from './use-wallet-visibility';
 
 type NavItem = { label: string; short: string; href: string; icon: IconName; mobile: boolean };
 
@@ -30,6 +31,7 @@ export default function VendorShell({ title, children }: { title: string; childr
   const [name, setName] = useState('');
   const [balance, setBalance] = useState<number | null>(null);
   const [loggingOut, setLoggingOut] = useState(false);
+  const { showBalance, toggleBalance } = useWalletVisibility();
 
   const loadBalance = useCallback(() => {
     fetch('/api/vtu/wallets/me', { cache: 'no-store' })
@@ -98,7 +100,7 @@ export default function VendorShell({ title, children }: { title: string; childr
           <div className="xv-avatar">{firstName.charAt(0).toUpperCase()}</div>
           <div style={{ minWidth: 0 }}>
             <strong>{name || 'Vendor'}</strong>
-            <span>{balance === null ? '…' : naira(balance)}</span>
+            <span>{balance === null ? '…' : showBalance ? naira(balance) : '••••••'}</span>
           </div>
         </div>
       </aside>
@@ -110,12 +112,23 @@ export default function VendorShell({ title, children }: { title: string; childr
             <Link href="/vendor/wallet" className="xv-sub" aria-label="Open wallet">
               <b>{firstName}</b>
               <i />
-              <span>{balance === null ? '…' : naira(balance)}</span>
+              <span>{balance === null ? '…' : showBalance ? naira(balance) : '••••••'}</span>
             </Link>
           </div>
-          <button type="button" className="xv-icon-btn" onClick={logout} disabled={loggingOut} aria-label="Sign out" title="Sign out">
-            <Icon name="logout" size={21} />
-          </button>
+          <div style={{ display: 'flex', gap: 8 }}>
+            <button
+              type="button"
+              className="xv-icon-btn"
+              onClick={toggleBalance}
+              aria-label={showBalance ? 'Hide wallet balance' : 'Show wallet balance'}
+              title={showBalance ? 'Hide wallet balance' : 'Show wallet balance'}
+            >
+              <Icon name={showBalance ? 'eye-off' : 'eye'} size={21} />
+            </button>
+            <button type="button" className="xv-icon-btn" onClick={logout} disabled={loggingOut} aria-label="Sign out" title="Sign out">
+              <Icon name="logout" size={21} />
+            </button>
+          </div>
         </header>
         <div className="xv-content">{children}</div>
       </main>
@@ -131,3 +144,4 @@ export default function VendorShell({ title, children }: { title: string; childr
     </div>
   );
 }
+

@@ -1,7 +1,8 @@
-import {
+﻿import {
   Controller,
   Get,
   Post,
+  Query,
   Body,
   UseGuards,
 } from '@nestjs/common';
@@ -28,7 +29,12 @@ export class VendorsController {
 
   @UseGuards(VendorAuthGuard)
   @Get('dashboard')
-  getDashboard(@CurrentVendor() vendor: VendorPrincipal) {
-    return this.vendors.getDashboard(vendor.vendorId);
+  getDashboard(
+    @CurrentVendor() vendor: VendorPrincipal,
+    @Query('startDate') startDate?: string,
+    @Query('endDate') endDate?: string,
+  ) {
+    return this.vendors.getDashboard(vendor.vendorId, startDate, endDate);
   }
 }
+

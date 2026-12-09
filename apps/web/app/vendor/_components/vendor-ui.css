@@ -206,3 +206,42 @@
 .xv-hero.compact .amt{font-size:30px;margin:4px 0 14px}
 @media(max-width:380px){.xv-nets{grid-template-columns:repeat(2,1fr)}}
 @media(min-width:900px){.xv-narrow{max-width:640px}}
+/* Dashboard period filtering and four-stat layout */
+.xv-period-filter{
+  display:flex;
+  align-items:center;
+  justify-content:space-between;
+  flex-wrap:wrap;
+  gap:12px;
+  margin:18px 0 12px;
+  padding:15px 16px;
+  background:#fff;
+  border:1px solid var(--line);
+  border-radius:18px;
+}
+.xv-period-heading{display:flex;flex-direction:column;gap:4px}
+.xv-period-heading strong{font-size:14px;color:#1e293b}
+.xv-period-heading span{font-size:12px;color:var(--muted)}
+.xv-period-filter select,
+.xv-custom-dates input{
+  min-height:42px;
+  padding:0 12px;
+  border:1px solid var(--line);
+  border-radius:10px;
+  background:#fff;
+  color:#334155;
+  font:inherit;
+  font-size:13px;
+}
+.xv-custom-dates{display:flex;gap:10px;flex-wrap:wrap;width:100%}
+.xv-custom-dates label{display:flex;flex-direction:column;gap:5px;flex:1;min-width:130px}
+.xv-custom-dates label span{font-size:11px;font-weight:700;color:var(--muted)}
+.xv-stats{grid-template-columns:repeat(4,minmax(0,1fr))}
+@media(max-width:700px){
+  .xv-stats{grid-template-columns:repeat(2,minmax(0,1fr))}
+}
+@media(max-width:480px){
+  .xv-stats{grid-template-columns:repeat(2,minmax(0,1fr))}
+  .xv-period-filter{align-items:stretch}
+  .xv-period-filter select{width:100%}
+}

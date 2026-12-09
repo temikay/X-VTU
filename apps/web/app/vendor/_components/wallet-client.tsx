@@ -5,6 +5,7 @@ import Link from 'next/link';
 import { useRouter } from 'next/navigation';
 import VendorShell from './vendor-shell';
 import Icon from './icons';
+import { useWalletVisibility } from './use-wallet-visibility';
 import { naira, readError, timeAgo } from './vtu-utils';
 
 type Entry = {
@@ -26,8 +27,7 @@ const DIRECTIONS = [
 ];
 
 export default function WalletClient() {
-  const router = useRouter();
-  const [balance, setBalance] = useState<number | null>(null);
+  const router = useRouter();  const { showBalance } = useWalletVisibility();  const [balance, setBalance] = useState<number | null>(null);
   const [items, setItems] = useState<Entry[]>([]);
   const [page, setPage] = useState(1);
   const [totalPages, setTotalPages] = useState(1);
@@ -104,7 +104,7 @@ export default function WalletClient() {
     <VendorShell title="My Wallet">
       <section className="xv-hero compact">
         <small>Available balance</small>
-        <div className="amt">{balance === null ? <span className="xv-skel" style={{ height: 34, width: 170, opacity: 0.35 }} /> : naira(balance)}</div>
+        <div className="amt">{balance === null ? <span className="xv-skel" style={{ height: 34, width: 170, opacity: 0.35 }} /> : showBalance ? naira(balance) : '••••••'}</div>
         <div className="xv-hero-actions">
           <Link href="/vendor/fund" className="xv-btn white"><Icon name="fund" size={19} /> Fund wallet</Link>
         </div>
@@ -112,7 +112,7 @@ export default function WalletClient() {
 
       <div className="xv-section"><h2>Activity</h2>
         <button className="xv-linkbtn" onClick={() => setShowFilters((v) => !v)}>
-          {showFilters ? 'Hide filters' : customised ? 'Filters & sort •' : 'Filters & sort'}
+          {showFilters ? 'Hide filters' : customised ? 'Filters & sort â€¢' : 'Filters & sort'}
         </button>
       </div>
 
@@ -173,10 +173,10 @@ export default function WalletClient() {
               </span>
               <div className="xv-row-main">
                 <strong style={{ textTransform: 'none' }}>{e.description}</strong>
-                <span>{credit ? 'Money in' : 'Money out'} · {timeAgo(e.createdAt)}</span>
+                <span>{credit ? 'Money in' : 'Money out'} Â· {timeAgo(e.createdAt)}</span>
               </div>
               <div className="xv-row-end">
-                <strong style={{ color: credit ? '#047857' : undefined }}>{credit ? '+' : '−'}{naira(e.amount)}</strong>
+                <strong style={{ color: credit ? '#047857' : undefined }}>{credit ? '+' : 'âˆ’'}{naira(e.amount)}</strong>
               </div>
             </div>
           );
@@ -187,7 +187,7 @@ export default function WalletClient() {
         <>
           {page < totalPages && (
             <button className="xv-btn soft xv-more" disabled={loading} onClick={() => fetchPage(page + 1, false)}>
-              {loading ? 'Loading…' : 'Load more'}
+              {loading ? 'Loadingâ€¦' : 'Load more'}
             </button>
           )}
           <p className="xv-note">Showing {items.length} of {total}</p>
