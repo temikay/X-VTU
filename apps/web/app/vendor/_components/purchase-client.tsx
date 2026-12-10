@@ -7,6 +7,7 @@ import VendorShell from './vendor-shell';
 import Icon from './icons';
 import { useWalletVisibility } from './use-wallet-visibility';
 import { NETWORKS, PHONE_PATTERN, Purchase, describeStatus, naira, readError, refreshBalance } from './vtu-utils';
+import { detectNigerianNetwork } from './network-detection';
 
 type Plan = { code: string; name: string; priceNaira: number; validity?: string };
 type Step = 'form' | 'review' | 'result';
@@ -22,6 +23,8 @@ const BRAND: Record<string, { short: string; color: string }> = {
 export default function PurchaseClient({ mode }: { mode: 'airtime' | 'data' }) {
   const router = useRouter();  const { showBalance } = useWalletVisibility();  const [network, setNetwork] = useState('MTN');
   const [phone, setPhone] = useState('');
+  const [detectedNetwork, setDetectedNetwork] = useState<string | null>(null);
+  const [networkOverride, setNetworkOverride] = useState(false);
   const [amount, setAmount] = useState('');
   const [plans, setPlans] = useState<Plan[] | null>(null);
   const [planCode, setPlanCode] = useState('');
@@ -39,6 +42,25 @@ export default function PurchaseClient({ mode }: { mode: 'airtime' | 'data' }) {
   const plan = plans?.find((p) => p.code === planCode);
   const price = mode === 'airtime' ? Number(amount) : plan?.priceNaira ?? 0;
   const networkLabel = NETWORKS.find((n) => n.value === network)?.label ?? network;
+  const detectedNetworkLabel =
+    NETWORKS.find((n) => n.value === detectedNetwork)?.label ?? detectedNetwork;
+
+  function handlePhoneChange(value: string) {
+    const nextPhone = value.replace(/\D/g, '').slice(0, 11);
+    setError('');
+    setPhone(nextPhone);
+    setNetworkOverride(false);
+
+    const detected = detectNigerianNetwork(nextPhone);
+    setDetectedNetwork(detected);
+
+    if (detected) setNetwork(detected);
+  }
+
+  function handleNetworkSelect(value: string) {
+    setNetwork(value);
+    setNetworkOverride(true);
+  }
 
   const loadBalance = useCallback(async () => {
     try {
@@ -104,6 +126,7 @@ export default function PurchaseClient({ mode }: { mode: 'airtime' | 'data' }) {
 
   function validate(): string {
     if (!PHONE_PATTERN.test(phone)) return 'Enter a valid 11-digit Nigerian phone number.';
+    if (!detectedNetwork && !networkOverride) { return 'Network could not be detected. Please select the network manually.'; }
     if (mode === 'airtime') {
       const n = Number(amount);
       if (!Number.isInteger(n) || n < 50 || n > 50000) return 'Enter a whole amount between ₦50 and ₦50,000.';
@@ -175,6 +198,9 @@ export default function PurchaseClient({ mode }: { mode: 'airtime' | 'data' }) {
     setResult(null);
     setError('');
     setPhone('');
+    setDetectedNetwork(null);
+    setNetworkOverride(false);
+    setNetwork('MTN');
     setAmount('');
     setPlanCode('');
     loadBalance();
@@ -191,7 +217,7 @@ export default function PurchaseClient({ mode }: { mode: 'airtime' | 'data' }) {
             <span className="xv-field-label">Network</span>
             <div className="xv-nets">
               {NETWORKS.map((n) => (
-                <button key={n.value} type="button" className={`xv-net ${network === n.value ? 'on' : ''}`} onClick={() => setNetwork(n.value)}>
+                <button key={n.value} type="button" className={`xv-net ${network === n.value ? 'on' : ''}`} onClick={() => handleNetworkSelect(n.value)}>
                   <span className="dot" style={{ background: BRAND[n.value].color }}>{BRAND[n.value].short}</span>
                   {n.value === 'T2MOBILE' ? 'T2mobile' : n.label}
                 </button>
@@ -200,7 +226,7 @@ export default function PurchaseClient({ mode }: { mode: 'airtime' | 'data' }) {
 
             <label className="xv-field-label" htmlFor="phone">Phone number</label>
             <input id="phone" className="xv-input" inputMode="numeric" maxLength={11} placeholder="08012345678" autoComplete="tel" value={phone}
-              onChange={(e) => { setError(''); setPhone(e.target.value.replace(/\D/g, '')); }} />
+              onChange={(e) => handlePhoneChange(e.target.value)} />
 
             {mode === 'airtime' ? (
               <>
