@@ -51,20 +51,16 @@ export class ReconciliationService implements OnModuleInit, OnModuleDestroy {
     this.running = true;
     let handled = 0;
     try {
-      try {
-        this.provider.assertReady('airtime');
-      } catch {
-        return 0; // provider not configured yet: nothing can be reconciled
-      }
+      // Transaction lookup does not require airtime contract readiness.
 
       const now = Date.now();
       const candidates = await this.prisma.vtuTransaction.findMany({
         where: {
-          status: { in: [...OPEN_STATUSES] },
+          status: { in: [...OPEN_STATUSES, 'CANCELLED'] },
           createdAt: { lte: new Date(now - this.minAgeMs) },
           OR: [{ lastVerifiedAt: null }, { lastVerifiedAt: { lte: new Date(now - 30_000) } }],
         },
-        orderBy: { createdAt: 'asc' },
+        orderBy: [{ lastVerifiedAt: { sort: 'asc', nulls: 'first' } }, { createdAt: 'asc' }],
         take: 10,
         select: { id: true, providerRequestId: true, createdAt: true, status: true },
       });
@@ -90,7 +86,16 @@ export class ReconciliationService implements OnModuleInit, OnModuleDestroy {
    *  - any lookup error (429, timeout...) -> leave untouched, try again later
    */
   async reconcileOne(txn: Txn): Promise<void> {
-    if (!txn.providerRequestId) return;
+    if (!txn.providerRequestId) {
+      await this.wallets.touchVerified(
+        txn.id,
+        'missing_provider_request_id_manual_review',
+      );
+      this.logger.warn(
+        `Transaction ${txn.id} requires manual reconciliation: providerRequestId is missing.`,
+      );
+    return;
+}
 
     let lookup;
     try {
