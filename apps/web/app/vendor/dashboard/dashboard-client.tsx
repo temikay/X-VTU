@@ -4,7 +4,7 @@ import { useCallback, useEffect, useState } from 'react';
 import Link from 'next/link';
 import { useRouter } from 'next/navigation';
 import VendorShell from '../_components/vendor-shell';
-import Icon from '../_components/icons';
+import Icon, { IconName } from '../_components/icons';
 import { useWalletVisibility } from '../_components/use-wallet-visibility';
 import { naira, readError, timeAgo, toneOf } from '../_components/vtu-utils';
 
@@ -37,6 +37,9 @@ type Period =
   | 'all' | 'today' | 'yesterday' | 'last7' | 'last30'
   | 'thisWeek' | 'lastWeek' | 'thisMonth' | 'lastMonth'
   | 'thisYear' | 'custom';
+
+const SERVICE_ICON: Record<string, IconName> = { airtime: 'airtime', data: 'data', electricity: 'zap', cable_tv: 'tv' };
+const SERVICE_LABEL: Record<string, string> = { airtime: 'Airtime', data: 'Data bundle', electricity: 'Electricity', cable_tv: 'Cable TV' };
 
 const OPEN = ['PENDING', 'PROCESSING', 'REQUIRES_RECONCILIATION', 'CANCELLED'];
 
@@ -98,7 +101,9 @@ function getRange(period: Period): { startDate?: string; endDate?: string } {
 }
 
 export default function VendorDashboard() {
-  const router = useRouter();  const { showBalance } = useWalletVisibility();  const [data, setData] = useState<Dashboard | null>(null);
+  const router = useRouter();
+  const { showBalance, toggleBalance } = useWalletVisibility();
+  const [data, setData] = useState<Dashboard | null>(null);
   const [error, setError] = useState('');
   const [period, setPeriod] = useState<Period>('all');
   const [customStart, setCustomStart] = useState('');
@@ -157,16 +162,41 @@ export default function VendorDashboard() {
 
   return (
     <VendorShell title="Overview">
-      <section className="xv-hero">
-        <small>Wallet balance</small>
-        <div className="amt">
+      <section className="xv-homeband">
+        <div className="xv-bal-row">
+          <span className="xv-bal-label">
+            Available balance
+            <button
+              type="button"
+              className="xv-eye"
+              onClick={toggleBalance}
+              aria-label={showBalance ? 'Hide wallet balance' : 'Show wallet balance'}
+            >
+              <Icon name={showBalance ? 'eye' : 'eye-off'} size={17} />
+            </button>
+          </span>
+          <Link href="/vendor/wallet" className="xv-bal-link">
+            Wallet history <Icon name="chevron" size={15} />
+          </Link>
+        </div>
+        <div className="xv-bal-amt">
           {data
             ? showBalance ? naira((data.wallet?.availableBalanceKobo ?? 0) / 100) : '••••••'
-            : <span className="xv-skel" style={{ height: 38, width: 190, opacity: 0.35 }} />}
+            : <span className="xv-skel" style={{ height: 34, width: 180, opacity: 0.35 }} />}
         </div>
-        <div className="xv-hero-actions">
-          <Link href="/vendor/fund" className="xv-btn white"><Icon name="fund" size={19} /> Fund wallet</Link>
-          <Link href="/vendor/wallet" className="xv-btn ghost">View activity</Link>
+        <Link href="/vendor/fund" className="xv-addmoney"><Icon name="plus" size={16} /> Add Money</Link>
+      </section>
+
+      <section className="xv-sheet">
+        <div className="xv-grid">
+          <Link href="/vendor/airtime" className="xv-svc"><span className="ico sky"><Icon name="airtime" /></span>Airtime</Link>
+          <Link href="/vendor/data" className="xv-svc"><span className="ico orange"><Icon name="data" /></span>Data</Link>
+          <Link href="/vendor/electricity" className="xv-svc"><span className="ico gold"><Icon name="zap" /></span>Electricity</Link>
+          <Link href="/vendor/cable-tv" className="xv-svc"><span className="ico violet"><Icon name="tv" /></span>Cable TV</Link>
+          <Link href="/vendor/fund" className="xv-svc"><span className="ico mint"><Icon name="fund" /></span>Add Money</Link>
+          <Link href="/vendor/transactions" className="xv-svc"><span className="ico teal"><Icon name="history" /></span>History</Link>
+          <Link href="/vendor/wallet" className="xv-svc"><span className="ico rose"><Icon name="wallet" /></span>Wallet</Link>
+          <span className="xv-svc soon" aria-disabled="true"><span className="ico gray"><Icon name="more" /></span>More soon</span>
         </div>
       </section>
 
@@ -184,13 +214,6 @@ export default function VendorDashboard() {
           </span>
         </div>
       )}
-
-      <div className="xv-actions">
-        <Link href="/vendor/airtime" className="xv-action"><span className="ico blue"><Icon name="airtime" /></span>Airtime</Link>
-        <Link href="/vendor/data" className="xv-action"><span className="ico green"><Icon name="data" /></span>Data</Link>
-        <Link href="/vendor/fund" className="xv-action"><span className="ico amber"><Icon name="fund" /></span>Fund</Link>
-        <Link href="/vendor/transactions" className="xv-action"><span className="ico violet"><Icon name="history" /></span>History</Link>
-      </div>
 
       <section className="xv-period-filter">
         <div className="xv-period-heading">
@@ -260,7 +283,7 @@ export default function VendorDashboard() {
       </div>
 
       <div className="xv-section">
-        <h2>Recent activity</h2>
+        <h2>Recent transactions</h2>
         <Link href="/vendor/transactions">View all</Link>
       </div>
 
@@ -286,14 +309,14 @@ export default function VendorDashboard() {
           return (
             <div className="xv-row" key={t.id}>
               <span className={`xv-row-ico ${tone}`}>
-                <Icon name={t.serviceType === 'data' ? 'data' : 'airtime'} size={20} />
+                <Icon name={SERVICE_ICON[t.serviceType] ?? 'airtime'} size={20} />
               </span>
               <div className="xv-row-main">
-                <strong>{t.serviceType}</strong>
+                <strong>{SERVICE_LABEL[t.serviceType] ?? t.serviceType}</strong>
                 <span>{t.recipient} · {timeAgo(t.createdAt)}</span>
               </div>
               <div className="xv-row-end">
-                <strong>{naira(t.sellingPriceKobo / 100)}</strong>
+                <strong>{tone === 'failed' ? '' : '-'}{naira(t.sellingPriceKobo / 100)}</strong>
                 <span className={`xv-pill ${tone}`}>{t.status.replace(/_/g, ' ')}</span>
               </div>
             </div>
@@ -303,4 +326,3 @@ export default function VendorDashboard() {
     </VendorShell>
   );
 }
-

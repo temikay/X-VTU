@@ -1,0 +1,133 @@
+
+'use client';
+
+import '@fontsource/lato/400.css';
+import '@fontsource/lato/700.css';
+import '@fontsource/lato/900.css';
+import './vendor-ui.css';
+import { ReactNode, useCallback, useEffect, useState } from 'react';
+import Link from 'next/link';
+import { usePathname, useRouter } from 'next/navigation';
+import Icon, { IconName } from './icons';
+import { naira } from './vtu-utils';
+
+type NavItem = { label: string; short: string; href: string; icon: IconName; mobile: boolean };
+
+const NAV: NavItem[] = [
+  { label: 'Overview', short: 'Home', href: '/vendor/dashboard', icon: 'home', mobile: true },
+  { label: 'Buy Airtime', short: 'Airtime', href: '/vendor/airtime', icon: 'airtime', mobile: true },
+  { label: 'Buy Data', short: 'Data', href: '/vendor/data', icon: 'data', mobile: true },
+  { label: 'Buy Electricity', short: 'Electricity', href: '/vendor/electricity', icon: 'fund', mobile: true },
+  { label: 'Cable TV', short: 'Cable TV', href: '/vendor/cable-tv', icon: 'data', mobile: true },
+  { label: 'Transactions', short: 'History', href: '/vendor/transactions', icon: 'history', mobile: true },
+  { label: 'My Wallet', short: 'Wallet', href: '/vendor/wallet', icon: 'wallet', mobile: true },
+  { label: 'Fund Wallet', short: 'Fund', href: '/vendor/fund', icon: 'fund', mobile: false },
+];
+
+export default function VendorShell({ title, children }: { title: string; children: ReactNode }) {
+  const router = useRouter();
+  const pathname = usePathname();
+  const [name, setName] = useState('');
+  const [balance, setBalance] = useState<number | null>(null);
+  const [loggingOut, setLoggingOut] = useState(false);
+
+  const loadBalance = useCallback(() => {
+    fetch('/api/vtu/wallets/me', { cache: 'no-store' })
+      .then((r) => (r.ok ? r.json() : null))
+      .then((w) => w && setBalance((w.availableBalanceKobo ?? 0) / 100))
+      .catch(() => undefined);
+  }, []);
+
+  useEffect(() => {
+    fetch('/api/vendor/me', { cache: 'no-store' })
+      .then((r) => {
+        if (r.status === 401) {
+          router.replace('/vendor/login');
+          return null;
+        }
+        return r.ok ? r.json() : null;
+      })
+      .then((p) => p && setName(((p.fullName ?? '') as string).trim()))
+      .catch(() => undefined);
+  }, [router]);
+
+  // Keep the balance fresh: on every page change, when the tab regains focus, and on demand.
+  useEffect(() => {
+    loadBalance();
+    const onFocus = () => document.visibilityState === 'visible' && loadBalance();
+    window.addEventListener('xv:balance', loadBalance);
+    window.addEventListener('focus', onFocus);
+    document.addEventListener('visibilitychange', onFocus);
+    return () => {
+      window.removeEventListener('xv:balance', loadBalance);
+      window.removeEventListener('focus', onFocus);
+      document.removeEventListener('visibilitychange', onFocus);
+    };
+  }, [loadBalance, pathname]);
+
+  async function logout() {
+    if (loggingOut) return;
+    setLoggingOut(true);
+    try {
+      await fetch('/api/vendor/logout', { method: 'POST' });
+    } finally {
+      router.replace('/vendor/login');
+      router.refresh();
+    }
+  }
+
+  const firstName = name.split(/\s+/)[0] || 'Vendor';
+  const isActive = (href: string) => pathname === href || pathname.startsWith(`${href}/`);
+
+  return (
+    <div className="xv-app">
+      <aside className="xv-side">
+        <Link href="/vendor/dashboard" className="xv-brand">
+          X-VTU<span>.</span>
+          <small>VENDOR PORTAL</small>
+        </Link>
+        <nav className="xv-nav" aria-label="Main">
+          {NAV.map((item) => (
+            <Link key={item.href} href={item.href} className={isActive(item.href) ? 'active' : ''}>
+              <Icon name={item.icon} size={20} />
+              {item.label}
+            </Link>
+          ))}
+        </nav>
+        <div className="xv-side-foot">
+          <div className="xv-avatar">{firstName.charAt(0).toUpperCase()}</div>
+          <div style={{ minWidth: 0 }}>
+            <strong>{name || 'Vendor'}</strong>
+            <span>{balance === null ? '…' : naira(balance)}</span>
+          </div>
+        </div>
+      </aside>
+
+      <main className="xv-main">
+        <header className="xv-top">
+          <div style={{ minWidth: 0 }}>
+            <h1>{title}</h1>
+            <Link href="/vendor/wallet" className="xv-sub" aria-label="Open wallet">
+              <b>{firstName}</b>
+              <i />
+              <span>{balance === null ? '…' : naira(balance)}</span>
+            </Link>
+          </div>
+          <button type="button" className="xv-icon-btn" onClick={logout} disabled={loggingOut} aria-label="Sign out" title="Sign out">
+            <Icon name="logout" size={21} />
+          </button>
+        </header>
+        <div className="xv-content">{children}</div>
+      </main>
+
+      <nav className="xv-bottom" aria-label="Primary">
+        {NAV.filter((n) => n.mobile).map((item) => (
+          <Link key={item.href} href={item.href} className={`xv-tab ${isActive(item.href) ? 'active' : ''}`}>
+            <Icon name={item.icon} size={22} />
+            {item.short}
+          </Link>
+        ))}
+      </nav>
+    </div>
+  );
+}

@@ -364,7 +364,7 @@ export default function ServicePurchaseClient({
       const amount = Number(electricityAmount);
 
       if (!Number.isInteger(amount) || amount < 100 || amount > 1_000_000) {
-        return 'Enter a whole amount between â‚¦100 and â‚¦1,000,000.';
+        return 'Enter a whole amount between ₦100 and ₦1,000,000.';
       }
 
       const minimum = money(meterVerification.minimum_purchase_amount);
@@ -599,7 +599,7 @@ export default function ServicePurchaseClient({
                     onClick={verifyDetails}
                     disabled={verifying || catalogLoading || !disco}
                   >
-                    {verifying ? 'Verifying meterâ€¦' : 'Verify meter'}
+                    {verifying ? 'Verifying meter…' : 'Verify meter'}
                   </button>
                 )}
 
@@ -610,7 +610,7 @@ export default function ServicePurchaseClient({
                     </label>
 
                     <div className="xv-amount">
-                      <b>â‚¦</b>
+                      <b>₦</b>
                       <input
                         id="electricityAmount"
                         inputMode="numeric"
@@ -631,7 +631,7 @@ export default function ServicePurchaseClient({
                           className={`xv-chip ${Number(electricityAmount) === amount ? 'on' : ''}`}
                           onClick={() => setElectricityAmount(String(amount))}
                         >
-                          â‚¦{amount.toLocaleString('en-NG')}
+                          ₦{amount.toLocaleString('en-NG')}
                         </button>
                       ))}
                     </div>
@@ -712,7 +712,7 @@ export default function ServicePurchaseClient({
                     onClick={verifyDetails}
                     disabled={verifying || catalogLoading || !provider}
                   >
-                    {verifying ? 'Verifying smartcardâ€¦' : 'Verify smartcard'}
+                    {verifying ? 'Verifying smartcard…' : 'Verify smartcard'}
                   </button>
                 )}
 
@@ -721,7 +721,7 @@ export default function ServicePurchaseClient({
                     {!isStarTimes && (
                       <>
                         <span className="xv-field-label">Subscription option</span>
-                        <div className="xv-nets">
+                        <div className="xv-nets xv-subscription-options">
                           <button
                             type="button"
                             className={`xv-net ${subscriptionType === 'renew' ? 'on' : ''}`}
@@ -754,7 +754,7 @@ export default function ServicePurchaseClient({
                         </label>
 
                         {packagesLoading ? (
-                          <div className="xv-empty">Loading packagesâ€¦</div>
+                          <div className="xv-empty">Loading packages…</div>
                         ) : packages.length === 0 ? (
                           <div className="xv-empty">
                             No packages are available for this provider.
@@ -872,7 +872,7 @@ export default function ServicePurchaseClient({
                 disabled={submitting}
                 style={{ flex: 2 }}
               >
-                {submitting ? 'Processingâ€¦' : `Pay ${naira(price).replace('.00', '')}`}
+                {submitting ? 'Processing…' : `Pay ${naira(price).replace('.00', '')}`}
               </button>
             </div>
           </section>

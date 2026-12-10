@@ -112,7 +112,7 @@ export default function WalletClient() {
 
       <div className="xv-section"><h2>Activity</h2>
         <button className="xv-linkbtn" onClick={() => setShowFilters((v) => !v)}>
-          {showFilters ? 'Hide filters' : customised ? 'Filters & sort â€¢' : 'Filters & sort'}
+          {showFilters ? 'Hide filters' : customised ? 'Filters & sort •' : 'Filters & sort'}
         </button>
       </div>
 
@@ -173,10 +173,10 @@ export default function WalletClient() {
               </span>
               <div className="xv-row-main">
                 <strong style={{ textTransform: 'none' }}>{e.description}</strong>
-                <span>{credit ? 'Money in' : 'Money out'} Â· {timeAgo(e.createdAt)}</span>
+                <span>{credit ? 'Money in' : 'Money out'} · {timeAgo(e.createdAt)}</span>
               </div>
               <div className="xv-row-end">
-                <strong style={{ color: credit ? '#047857' : undefined }}>{credit ? '+' : 'âˆ’'}{naira(e.amount)}</strong>
+                <strong style={{ color: credit ? '#047857' : undefined }}>{credit ? '+' : '−'}{naira(e.amount)}</strong>
               </div>
             </div>
           );
@@ -187,7 +187,7 @@ export default function WalletClient() {
         <>
           {page < totalPages && (
             <button className="xv-btn soft xv-more" disabled={loading} onClick={() => fetchPage(page + 1, false)}>
-              {loading ? 'Loadingâ€¦' : 'Load more'}
+              {loading ? 'Loading…' : 'Load more'}
             </button>
           )}
           <p className="xv-note">Showing {items.length} of {total}</p>

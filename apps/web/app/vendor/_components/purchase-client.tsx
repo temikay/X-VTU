@@ -254,7 +254,7 @@ export default function PurchaseClient({ mode }: { mode: 'airtime' | 'data' }) {
             <div className="xv-btnrow">
               <button className="xv-btn soft" onClick={() => { setError(''); setStep('form'); }} disabled={submitting}>Back</button>
               <button className="xv-btn primary" onClick={confirm} disabled={submitting} style={{ flex: 2 }}>
-                {submitting ? 'Processingâ€¦' : `Pay ${naira(price).replace('.00', '')}`}
+                {submitting ? 'Processing…' : `Pay ${naira(price).replace('.00', '')}`}
               </button>
             </div>
           </section>

@@ -1,10 +1,11 @@
-﻿
 'use client';
 
-import '@fontsource/lato/400.css';
-import '@fontsource/lato/700.css';
-import '@fontsource/lato/900.css';
+import '@fontsource/inter/400.css';
+import '@fontsource/inter/500.css';
+import '@fontsource/inter/600.css';
+import '@fontsource/inter/700.css';
 import './vendor-ui.css';
+import './opay-theme.css';
 import { ReactNode, useCallback, useEffect, useRef, useState } from 'react';
 import Link from 'next/link';
 import { usePathname, useRouter } from 'next/navigation';
@@ -18,8 +19,8 @@ const NAV: NavItem[] = [
   { label: 'Overview', short: 'Home', href: '/vendor/dashboard', icon: 'home', mobile: true },
   { label: 'Buy Airtime', short: 'Airtime', href: '/vendor/airtime', icon: 'airtime', mobile: true },
   { label: 'Buy Data', short: 'Data', href: '/vendor/data', icon: 'data', mobile: true },
-  { label: 'Buy Electricity', short: 'Electricity', href: '/vendor/electricity', icon: 'fund', mobile: true },
-  { label: 'Cable TV', short: 'Cable TV', href: '/vendor/cable-tv', icon: 'data', mobile: true },
+  { label: 'Buy Electricity', short: 'Electricity', href: '/vendor/electricity', icon: 'zap', mobile: true },
+  { label: 'Cable TV', short: 'Cable TV', href: '/vendor/cable-tv', icon: 'tv', mobile: true },
   { label: 'Transactions', short: 'History', href: '/vendor/transactions', icon: 'history', mobile: true },
   { label: 'My Wallet', short: 'Wallet', href: '/vendor/wallet', icon: 'wallet', mobile: true },
   { label: 'Fund Wallet', short: 'Fund', href: '/vendor/fund', icon: 'fund', mobile: false },
@@ -69,31 +70,31 @@ export default function VendorShell({ title, children }: { title: string; childr
       document.removeEventListener('visibilitychange', onFocus);
     };
   }, [loadBalance, pathname]);
-    useEffect(() => {
+
+  useEffect(() => {
     setMoreOpen(false);
   }, [pathname]);
-  
-  
+
   useEffect(() => {
-  if (!moreOpen) return;
+    if (!moreOpen) return;
 
-  const handleOutsideClick = (event: PointerEvent) => {
-    const target = event.target;
+    const handleOutsideClick = (event: PointerEvent) => {
+      const target = event.target;
 
-    if (
-      target instanceof Node &&
-      !moreMenuRef.current?.contains(target) &&
-      !moreTriggerRef.current?.contains(target)
-    ) {
-      setMoreOpen(false);
-    }
-  };
+      if (
+        target instanceof Node &&
+        !moreMenuRef.current?.contains(target) &&
+        !moreTriggerRef.current?.contains(target)
+      ) {
+        setMoreOpen(false);
+      }
+    };
 
-  document.addEventListener('pointerdown', handleOutsideClick);
+    document.addEventListener('pointerdown', handleOutsideClick);
 
-  return () => {
-    document.removeEventListener('pointerdown', handleOutsideClick);
-  };
+    return () => {
+      document.removeEventListener('pointerdown', handleOutsideClick);
+    };
   }, [moreOpen]);
 
   async function logout() {
@@ -107,24 +108,30 @@ export default function VendorShell({ title, children }: { title: string; childr
     }
   }
 
+  function goBack() {
+    if (typeof window !== 'undefined' && window.history.length > 1) router.back();
+    else router.push('/vendor/dashboard');
+  }
+
   const firstName = name.split(/\s+/)[0] || 'Vendor';
+  const isHome = pathname === '/vendor/dashboard';
   const isActive = (href: string) => pathname === href || pathname.startsWith(`${href}/`);
   const primaryMobileNav = NAV.filter((item) =>
-    ['/vendor/dashboard', '/vendor/airtime', '/vendor/data', '/vendor/wallet'].includes(item.href)
-      );
+    ['/vendor/dashboard', '/vendor/airtime', '/vendor/data', '/vendor/wallet'].includes(item.href),
+  );
 
   const moreMobileNav: NavItem[] = [
-    { label: 'Buy Electricity', short: 'Electricity', href: '/vendor/electricity', icon: 'fund', mobile: true },
-    { label: 'Cable TV', short: 'Cable TV', href: '/vendor/cable-tv', icon: 'data', mobile: true },
+    { label: 'Buy Electricity', short: 'Electricity', href: '/vendor/electricity', icon: 'zap', mobile: true },
+    { label: 'Cable TV', short: 'Cable TV', href: '/vendor/cable-tv', icon: 'tv', mobile: true },
     { label: 'Transactions', short: 'History', href: '/vendor/transactions', icon: 'history', mobile: true },
     { label: 'Fund Wallet', short: 'Fund Wallet', href: '/vendor/fund', icon: 'fund', mobile: false },
   ];
-  
 
   const moreIsActive = moreMobileNav.some((item) => isActive(item.href));
+  const balanceText = balance === null ? '…' : showBalance ? naira(balance) : '••••••';
 
   return (
-    <div className="xv-app">
+    <div className={`xv-app ${isHome ? 'xv-home' : ''}`}>
       <aside className="xv-side">
         <Link href="/vendor/dashboard" className="xv-brand">
           X-VTU<span>.</span>
@@ -142,25 +149,39 @@ export default function VendorShell({ title, children }: { title: string; childr
           <div className="xv-avatar">{firstName.charAt(0).toUpperCase()}</div>
           <div style={{ minWidth: 0 }}>
             <strong>{name || 'Vendor'}</strong>
-            <span>{balance === null ? '…' : showBalance ? naira(balance) : '••••••'}</span>
+            <span>{balanceText}</span>
           </div>
         </div>
       </aside>
 
       <main className="xv-main">
         <header className="xv-top">
-          <div style={{ minWidth: 0 }}>
-            <h1>{title}</h1>
-            <Link href="/vendor/wallet" className="xv-sub" aria-label="Open wallet">
-              <b>{firstName}</b>
-              <i />
-              <span>{balance === null ? '…' : showBalance ? naira(balance) : '••••••'}</span>
-            </Link>
-          </div>
-          <div style={{ display: 'flex', gap: 8 }}>
+          {!isHome && (
+            <button type="button" className="xv-back" onClick={goBack} aria-label="Go back">
+              <Icon name="back" size={24} />
+            </button>
+          )}
+
+          {isHome ? (
+            <div className="xv-greet">
+              <span className="xv-avatar-sm">{firstName.charAt(0).toUpperCase()}</span>
+              <h1>Hi, {firstName}</h1>
+            </div>
+          ) : (
+            <div className="xv-top-title">
+              <h1>{title}</h1>
+              <Link href="/vendor/wallet" className="xv-sub" aria-label="Open wallet" style={{ justifyContent: 'center' }}>
+                <b>{firstName}</b>
+                <i />
+                <span>{balanceText}</span>
+              </Link>
+            </div>
+          )}
+
+          <div className="xv-top-actions">
             <button
               type="button"
-              className="xv-icon-btn"
+              className="xv-icon-btn xv-eye-top"
               onClick={toggleBalance}
               aria-label={showBalance ? 'Hide wallet balance' : 'Show wallet balance'}
               title={showBalance ? 'Hide wallet balance' : 'Show wallet balance'}
@@ -198,7 +219,7 @@ export default function VendorShell({ title, children }: { title: string; childr
           <Icon name="more" size={22} />
           More
         </button>
-      
+
         {moreOpen && (
           <div className="xv-more-menu" id="xv-more-menu" ref={moreMenuRef}>
             {moreMobileNav.map((item) => (
@@ -217,4 +238,3 @@ export default function VendorShell({ title, children }: { title: string; childr
     </div>
   );
 }
-
