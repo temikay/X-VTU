@@ -470,12 +470,13 @@ export class WalletsService {
 
   /** Touch lastVerifiedAt without changing status (used by reconciliation). */
   async touchVerified(transactionId: string, note?: string) {
+    if (note) {
+      this.logger.debug(`Reconciliation check ${transactionId}: ${note}`);
+    }
+
     await this.prisma.vtuTransaction.update({
       where: { id: transactionId },
-      data: {
-        lastVerifiedAt: new Date(),
-        ...(note ? { providerStatus: note.slice(0, 200) } : {}),
-      },
+      data: { lastVerifiedAt: new Date() },
     });
   }
 
@@ -591,7 +592,7 @@ export class WalletsService {
           }
 
           return { found: true, status: decision.to, action: 'set_status' as const };
-        });
+        }, { maxWait: 10000, timeout: 20000 });
       } catch (error: any) {
         if (this.isRetryableConflict(error) && attempt < 3) {
           lastError = error;

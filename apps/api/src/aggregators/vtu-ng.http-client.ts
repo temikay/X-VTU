@@ -134,8 +134,25 @@ export class VtuNgHttpClient {
       return { status: 404, body, replayed: false };
     }
 
-    const err = (body as any)?.error;
+        const err = (body as any)?.error;
     const code: unknown = err?.code;
+
+    // VTU.ng bill-purchase HTTP 422 means validation or insufficient funds.
+    if (res.status === 422 && method === 'POST' && path.startsWith('/bills/')) {
+      const rejectionCode =
+        typeof code === 'string' && code ? code : 'validation_failed';
+
+      this.logger.warn(
+        `VTU.ng ${method} ${path} rejected with HTTP 422 (${rejectionCode}).`,
+      );
+
+      throw new ProviderRejectedError(
+        422,
+        rejectionCode,
+        'VTU.ng rejected the bill purchase request.',
+        false,
+      );
+    }
 
     // 409 in-progress, 429 and 5xx: outcome unknown => reconcile.
     if (res.status === 409 || res.status === 429 || res.status >= 500) {
