@@ -2,6 +2,7 @@
 
 import { useState, type FormEvent } from 'react';
 import { useRouter } from 'next/navigation';
+import Icon from '../_components/icons';
 
 export default function VendorLoginPage() {
   const router = useRouter();
@@ -9,6 +10,7 @@ export default function VendorLoginPage() {
   const [password, setPassword] = useState('');
   const [message, setMessage] = useState('');
   const [loading, setLoading] = useState(false);
+  const [showPassword, setShowPassword] = useState(false);
   const [messageType, setMessageType] = useState<'error' | 'info'>('error');
 
   async function handleSubmit(event: FormEvent<HTMLFormElement>) {
@@ -78,14 +80,24 @@ if (result.activationRequired) {
 
           <label className="field">
             Password
+            <span className="pw-wrap">
             <input
-              type="password"
+              type={showPassword ? 'text' : 'password'}
               value={password}
               onChange={(event) => setPassword(event.target.value)}
               placeholder="Enter your password"
               autoComplete="current-password"
               required
             />
+            <button
+              type="button"
+              className="pw-toggle"
+              onClick={() => setShowPassword((v) => !v)}
+              aria-label={showPassword ? 'Hide password' : 'Show password'}
+            >
+              <Icon name={showPassword ? 'eye-off' : 'eye'} size={20} />
+            </button>
+            </span>
           </label>
 
           {message && (

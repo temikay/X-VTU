@@ -1,0 +1,64 @@
+export type DetectedNetwork = 'MTN' | 'GLO' | 'AIRTEL' | 'T2MOBILE';
+
+// Nigerian mobile number allocations published by the NCC.
+// 9mobile allocations are represented by X-VTU's T2MOBILE network value.
+const PREFIX_TO_NETWORK: Readonly<Record<string, DetectedNetwork>> = {
+  '0701': 'AIRTEL',
+  '0703': 'MTN',
+  '0704': 'MTN',
+  '0705': 'GLO',
+  '0706': 'MTN',
+  '0707': 'MTN',
+  '0708': 'AIRTEL',
+
+  '0802': 'AIRTEL',
+  '0803': 'MTN',
+  '0805': 'GLO',
+  '0806': 'MTN',
+  '0807': 'GLO',
+  '0808': 'AIRTEL',
+  '0809': 'T2MOBILE',
+
+  '0810': 'MTN',
+  '0811': 'GLO',
+  '0812': 'AIRTEL',
+  '0813': 'MTN',
+  '0814': 'MTN',
+  '0815': 'GLO',
+  '0816': 'MTN',
+  '0817': 'T2MOBILE',
+  '0818': 'T2MOBILE',
+
+  '0901': 'AIRTEL',
+  '0902': 'AIRTEL',
+  '0903': 'MTN',
+  '0904': 'AIRTEL',
+  '0905': 'GLO',
+  '0906': 'MTN',
+  '0907': 'AIRTEL',
+  '0908': 'T2MOBILE',
+  '0909': 'T2MOBILE',
+
+  '0911': 'AIRTEL',
+  '0912': 'AIRTEL',
+  '0913': 'MTN',
+  '0915': 'GLO',
+  '0916': 'MTN',
+};
+
+export function detectNigerianNetwork(phone: string): DetectedNetwork | null {
+  const digits = phone.replace(/\D/g, '');
+  let nationalNumber = digits;
+
+  if (digits.startsWith('234') && digits.length === 13) {
+    nationalNumber = `0${digits.slice(3)}`;
+  } else if (digits.length === 10 && /^[789]/.test(digits)) {
+    nationalNumber = `0${digits}`;
+  }
+
+  if (nationalNumber.length < 4 || !nationalNumber.startsWith('0')) {
+    return null;
+  }
+
+  return PREFIX_TO_NETWORK[nationalNumber.slice(0, 4)] ?? null;
+}

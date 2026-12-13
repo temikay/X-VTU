@@ -709,7 +709,7 @@ export class PurchasesService {
       throw new NotFoundException('Transaction not found.');
     }
 
-    const open = OPEN_STATUSES.includes(txn.status);
+    const open = OPEN_STATUSES.includes(txn.status) || txn.status === 'CANCELLED';
 
     const checkedRecently =
       txn.lastVerifiedAt &&

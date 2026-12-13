@@ -1,0 +1,556 @@
+=== FILES ===
+
+=== C:\Users\GENERAL\Downloads\X-VTU Project\x-vtu-starter\x-vtu\apps\api\src\app.module.ts ===
+10: import { WalletFundingModule } from './wallet-funding/wallet-funding.module';
+11: 
+12: @Module({
+13:   imports: [
+14:     WalletsModule,
+15:     PurchasesModule,
+16:     WalletFundingModule,
+17:     ConfigModule.forRoot({
+18:       isGlobal: true,
+...
+
+=== C:\Users\GENERAL\Downloads\X-VTU Project\x-vtu-starter\x-vtu\apps\api\src\payments\paystack-webhook.controller.ts ===
+
+=== C:\Users\GENERAL\Downloads\X-VTU Project\x-vtu-starter\x-vtu\apps\api\src\purchases\purchases.module.ts ===
+5: import { WalletsModule } from '../wallets/wallets.module';
+6: import { CatalogController, PurchasesController } from './purchases.controller';
+7: import { PurchasesService } from './purchases.service';
+8: import { ReconciliationService } from './reconciliation.service';
+9: 
+10: @Module({
+11:   imports: [AggregatorsModule, WalletsModule, VendorAuthModule],
+12:   controllers: [PurchasesController, CatalogController],
+13:   providers: [PurchasesService, ReconciliationService, PrismaService],
+...
+8: import { ReconciliationService } from './reconciliation.service';
+9: 
+10: @Module({
+11:   imports: [AggregatorsModule, WalletsModule, VendorAuthModule],
+12:   controllers: [PurchasesController, CatalogController],
+13:   providers: [PurchasesService, ReconciliationService, PrismaService],
+14: })
+15: export class PurchasesModule {}
+...
+10: @Module({
+11:   imports: [AggregatorsModule, WalletsModule, VendorAuthModule],
+12:   controllers: [PurchasesController, CatalogController],
+13:   providers: [PurchasesService, ReconciliationService, PrismaService],
+14: })
+15: export class PurchasesModule {}
+...
+
+=== C:\Users\GENERAL\Downloads\X-VTU Project\x-vtu-starter\x-vtu\apps\api\src\purchases\purchases.service.ts ===
+41:   PurchaseCableDto,
+42: } from './dto/purchase.dto';
+43: 
+44: import { ReconciliationService } from './reconciliation.service';
+45: 
+46: const FINAL_FOR_VENDOR: string[] = [
+47:   VtuStatus.SUCCESSFUL,
+48:   VtuStatus.FAILED,
+49:   VtuStatus.REFUNDED,
+...
+46: const FINAL_FOR_VENDOR: string[] = [
+47:   VtuStatus.SUCCESSFUL,
+48:   VtuStatus.FAILED,
+49:   VtuStatus.REFUNDED,
+50: ];
+51: 
+52: @Injectable()
+53: export class PurchasesService {
+54:   private readonly logger = new Logger(PurchasesService.name);
+...
+57:     private readonly prisma: PrismaService,
+58:     private readonly wallets: WalletsService,
+59:     private readonly config: ConfigService,
+60:     private readonly reconciliation: ReconciliationService,
+61:     @Inject(AGGREGATOR) private readonly provider: VtuAggregator,
+62:   ) {}
+63: 
+64:   private int(key: string, fallback: number): number {
+65:     const n = Number(this.config.get<string>(key));
+...
+517:     }
+518: 
+519:     try {
+520:       await this.wallets.applyProviderOutcome({
+521:         match: { transactionId },
+522:         outcome: result.outcome,
+523:         source: 'SYNC_RESPONSE',
+524:         providerReference: result.providerReference,
+525:         providerResponse: result.raw,
+...
+530:       );
+531: 
+532:       await this.wallets
+533:         .markRequiresReconciliation(transactionId, 'record_failed')
+534:         .catch((e) =>
+535:           this.logger.error(
+536:             `Could not park ${transactionId}: ${e?.message ?? e}`,
+537:           ),
+538:         );
+...
+566:           : 'provider_not_configured';
+567: 
+568:       try {
+569:         await this.wallets.applyProviderOutcome({
+570:           match: { transactionId },
+571:           outcome: 'failed',
+572:           source: 'LOCAL_REJECTION',
+573:           failureReason: `provider_rejected:${code}`,
+574:         });
+...
+574:         });
+575:       } catch (e: any) {
+576:         this.logger.error(
+577:           `Could not reverse rejected purchase ${transactionId}: ${e?.message ?? e}`,
+578:         );
+579: 
+580:         await this.wallets
+581:           .markRequiresReconciliation(
+582:             transactionId,
+...
+578:         );
+579: 
+580:         await this.wallets
+581:           .markRequiresReconciliation(
+582:             transactionId,
+583:             'reversal_failed',
+584:           )
+585:           .catch(() => undefined);
+586:       }
+...
+595:     }
+596: 
+597:     await this.wallets
+598:       .markRequiresReconciliation(
+599:         transactionId,
+600:         error?.name ?? 'unknown',
+601:       )
+602:       .catch((e) =>
+603:         this.logger.error(
+...
+632:     failureReason: string | null;
+633:     createdAt: Date;
+634:     completedAt: Date | null;
+635:     reversedAt: Date | null;
+636:   }) {
+637:     return {
+638:       reference: t.reference,
+639:       serviceType: t.serviceType,
+640:       network: t.network,
+...
+647:       failureReason: t.failureReason,
+648:       createdAt: t.createdAt,
+649:       completedAt: t.completedAt,
+650:       reversedAt: t.reversedAt,
+651:     };
+652:   }
+653: 
+654:   async getByReference(
+655:     vendorId: string,
+...
+719:       Date.now() - txn.createdAt.getTime() < 20_000;
+720: 
+721:     if (open && !checkedRecently && !tooNew) {
+722:       await this.reconciliation.reconcileOne(txn);
+723:       return this.view(await this.mustFind(txn.id));
+724:     }
+725: 
+726:     return this.view(txn);
+727:   }
+...
+
+=== C:\Users\GENERAL\Downloads\X-VTU Project\x-vtu-starter\x-vtu\apps\api\src\purchases\reconciliation.service.ts ===
+1: import { Inject, Injectable, Logger, OnModuleDestroy, OnModuleInit } from '@nestjs/common';
+2: import { ConfigService } from '@nestjs/config';
+3: import { PrismaService } from '../common/prisma.service';
+4: import { AGGREGATOR, VtuAggregator } from '../aggregators/aggregator.types';
+5: import { WalletsService } from '../wallets/wallets.service';
+6: import { OPEN_STATUSES } from '../wallets/vtu-transaction-status';
+...
+13: };
+14: 
+15: @Injectable()
+16: export class ReconciliationService implements OnModuleInit, OnModuleDestroy {
+17:   private readonly logger = new Logger(ReconciliationService.name);
+18:   private timer?: NodeJS.Timeout;
+19:   private running = false;
+20: 
+21:   constructor(
+...
+14: 
+15: @Injectable()
+16: export class ReconciliationService implements OnModuleInit, OnModuleDestroy {
+17:   private readonly logger = new Logger(ReconciliationService.name);
+18:   private timer?: NodeJS.Timeout;
+19:   private running = false;
+20: 
+21:   constructor(
+22:     private readonly prisma: PrismaService,
+...
+30:     return Number.isFinite(n) && n > 0 ? n : fallback;
+31:   }
+32: 
+33:   onModuleInit() {
+34:     if (this.config.get<string>('VTU_RECONCILE_ENABLED') === 'false') return;
+35:     const interval = this.num('VTU_RECONCILE_INTERVAL_MS', 60_000);
+36:     this.timer = setInterval(() => void this.runOnce(), interval);
+37:     this.timer.unref?.();
+38:   }
+...
+31:   }
+32: 
+33:   onModuleInit() {
+34:     if (this.config.get<string>('VTU_RECONCILE_ENABLED') === 'false') return;
+35:     const interval = this.num('VTU_RECONCILE_INTERVAL_MS', 60_000);
+36:     this.timer = setInterval(() => void this.runOnce(), interval);
+37:     this.timer.unref?.();
+38:   }
+39: 
+...
+32: 
+33:   onModuleInit() {
+34:     if (this.config.get<string>('VTU_RECONCILE_ENABLED') === 'false') return;
+35:     const interval = this.num('VTU_RECONCILE_INTERVAL_MS', 60_000);
+36:     this.timer = setInterval(() => void this.runOnce(), interval);
+37:     this.timer.unref?.();
+38:   }
+39: 
+40:   onModuleDestroy() {
+...
+43: 
+44:   /** Seconds a transaction must exist before a provider 404 is trusted as "never created". Must exceed the HTTP timeout. */
+45:   get minAgeMs(): number {
+46:     return this.num('VTU_RECONCILE_MIN_AGE_SECONDS', 120) * 1000;
+47:   }
+48: 
+49:   async runOnce(): Promise<number> {
+50:     if (this.running) return 0;
+51:     this.running = true;
+...
+54:       try {
+55:         this.provider.assertReady('airtime');
+56:       } catch {
+57:         return 0; // provider not configured yet: nothing can be reconciled
+58:       }
+59: 
+60:       const now = Date.now();
+61:       const candidates = await this.prisma.vtuTransaction.findMany({
+62:         where: {
+...
+70:       });
+71: 
+72:       for (const txn of candidates) {
+73:         await this.reconcileOne(txn).catch((e) =>
+74:           this.logger.error(`Reconcile ${txn.id} failed: ${e?.message ?? e}`),
+75:         );
+76:         handled++;
+77:         await new Promise((r) => setTimeout(r, this.num('VTU_RECONCILE_DELAY_MS', 1000)));
+78:       }
+...
+71: 
+72:       for (const txn of candidates) {
+73:         await this.reconcileOne(txn).catch((e) =>
+74:           this.logger.error(`Reconcile ${txn.id} failed: ${e?.message ?? e}`),
+75:         );
+76:         handled++;
+77:         await new Promise((r) => setTimeout(r, this.num('VTU_RECONCILE_DELAY_MS', 1000)));
+78:       }
+79:     } finally {
+...
+74:           this.logger.error(`Reconcile ${txn.id} failed: ${e?.message ?? e}`),
+75:         );
+76:         handled++;
+77:         await new Promise((r) => setTimeout(r, this.num('VTU_RECONCILE_DELAY_MS', 1000)));
+78:       }
+79:     } finally {
+80:       this.running = false;
+81:     }
+82:     return handled;
+...
+85:   /**
+86:    * Ask the provider what happened, by OUR providerRequestId (documented lookup by idempotency key).
+87:    *  - found     -> apply the provider's outcome (single atomic path)
+88:    *  - 404, LIVE -> documented as "never created": fail + reverse, but only after minAge
+89:    *  - 404, SANDBOX -> sandbox never persists transactions: learn nothing, never reverse
+90:    *  - any lookup error (429, timeout...) -> leave untouched, try again later
+91:    */
+92:   async reconcileOne(txn: Txn): Promise<void> {
+93:     if (!txn.providerRequestId) return;
+...
+86:    * Ask the provider what happened, by OUR providerRequestId (documented lookup by idempotency key).
+87:    *  - found     -> apply the provider's outcome (single atomic path)
+88:    *  - 404, LIVE -> documented as "never created": fail + reverse, but only after minAge
+89:    *  - 404, SANDBOX -> sandbox never persists transactions: learn nothing, never reverse
+90:    *  - any lookup error (429, timeout...) -> leave untouched, try again later
+91:    */
+92:   async reconcileOne(txn: Txn): Promise<void> {
+93:     if (!txn.providerRequestId) return;
+94: 
+...
+89:    *  - 404, SANDBOX -> sandbox never persists transactions: learn nothing, never reverse
+90:    *  - any lookup error (429, timeout...) -> leave untouched, try again later
+91:    */
+92:   async reconcileOne(txn: Txn): Promise<void> {
+93:     if (!txn.providerRequestId) return;
+94: 
+95:     let lookup;
+96:     try {
+97:       lookup = await this.provider.findByRequestId(txn.providerRequestId);
+...
+94: 
+95:     let lookup;
+96:     try {
+97:       lookup = await this.provider.findByRequestId(txn.providerRequestId);
+98:     } catch (error: any) {
+99:       await this.wallets.touchVerified(txn.id, `lookup_failed:${error?.name ?? 'error'}`);
+100:       return;
+101:     }
+102: 
+...
+101:     }
+102: 
+103:     if (lookup.kind === 'found') {
+104:       await this.wallets.applyProviderOutcome({
+105:         match: { transactionId: txn.id },
+106:         outcome: lookup.transaction.outcome,
+107:         source: 'RECONCILIATION',
+108:         providerReference: lookup.transaction.providerReference,
+109:         providerResponse: lookup.transaction.raw,
+...
+104:       await this.wallets.applyProviderOutcome({
+105:         match: { transactionId: txn.id },
+106:         outcome: lookup.transaction.outcome,
+107:         source: 'RECONCILIATION',
+108:         providerReference: lookup.transaction.providerReference,
+109:         providerResponse: lookup.transaction.raw,
+110:       });
+111:       return;
+112:     }
+...
+121:       return;
+122:     }
+123: 
+124:     await this.wallets.applyProviderOutcome({
+125:       match: { transactionId: txn.id },
+126:       outcome: 'failed',
+127:       source: 'RECONCILIATION',
+128:       failureReason: 'provider_never_created',
+129:     });
+...
+124:     await this.wallets.applyProviderOutcome({
+125:       match: { transactionId: txn.id },
+126:       outcome: 'failed',
+127:       source: 'RECONCILIATION',
+128:       failureReason: 'provider_never_created',
+129:     });
+130:   }
+131: }
+...
+
+=== C:\Users\GENERAL\Downloads\X-VTU Project\x-vtu-starter\x-vtu\apps\api\src\wallets\vtu-webhook.controller.ts ===
+
+=== C:\Users\GENERAL\Downloads\X-VTU Project\x-vtu-starter\x-vtu\apps\api\src\wallets\vtu-webhook.controller.ts.bak.20261207122203 ===
+
+=== C:\Users\GENERAL\Downloads\X-VTU Project\x-vtu-starter\x-vtu\apps\api\src\wallets\wallets.service.ts ===
+123: 
+124:     if (options.serviceType) {
+125:       // Wallet ledger entries point at their purchase through sourceId (the purchase reference),
+126:       // for both the debit and the refund. Entries with no purchase (e.g. funding) are excluded.
+127:       const purchases = await this.prisma.vtuTransaction.findMany({
+128:         where: { vendorId, serviceType: options.serviceType },
+129:         select: { reference: true },
+130:       });
+131:       where.transaction = { sourceId: { in: purchases.map((p) => p.reference) } };
+...
+454:     return r.count === 1;
+455:   }
+456: 
+457:   /** Outcome unknown: park for reconciliation. Never credits the wallet. */
+458:   async markRequiresReconciliation(transactionId: string, note: string) {
+459:     await this.prisma.vtuTransaction.updateMany({
+460:       where: {
+461:         id: transactionId,
+462:         status: { in: [VtuStatus.PENDING, VtuStatus.PROCESSING] },
+...
+455:   }
+456: 
+457:   /** Outcome unknown: park for reconciliation. Never credits the wallet. */
+458:   async markRequiresReconciliation(transactionId: string, note: string) {
+459:     await this.prisma.vtuTransaction.updateMany({
+460:       where: {
+461:         id: transactionId,
+462:         status: { in: [VtuStatus.PENDING, VtuStatus.PROCESSING] },
+463:       },
+...
+462:         status: { in: [VtuStatus.PENDING, VtuStatus.PROCESSING] },
+463:       },
+464:       data: {
+465:         status: VtuStatus.REQUIRES_RECONCILIATION,
+466:         providerStatus: `unknown:${note}`.slice(0, 200),
+467:       },
+468:     });
+469:   }
+470: 
+...
+468:     });
+469:   }
+470: 
+471:   /** Touch lastVerifiedAt without changing status (used by reconciliation). */
+472:   async touchVerified(transactionId: string, note?: string) {
+473:     await this.prisma.vtuTransaction.update({
+474:       where: { id: transactionId },
+475:       data: {
+476:         lastVerifiedAt: new Date(),
+...
+481: 
+482:   /**
+483:    * THE single entry point that changes a purchase's financial state from a provider
+484:    * outcome (sync response, webhook, reconciliation, or a definitive local rejection).
+485:    * Status change, ledger reversal and wallet credit happen in ONE database transaction,
+486:    * and the status change is compare-and-set, so concurrent/duplicate/out-of-order
+487:    * deliveries cannot double-credit or downgrade a final state.
+488:    */
+489:   async applyProviderOutcome(params: {
+...
+486:    * and the status change is compare-and-set, so concurrent/duplicate/out-of-order
+487:    * deliveries cannot double-credit or downgrade a final state.
+488:    */
+489:   async applyProviderOutcome(params: {
+490:     match: { transactionId?: string; providerRequestId?: string; providerReference?: string };
+491:     outcome: ProviderOutcome;
+492:     source: 'WEBHOOK' | 'SYNC_RESPONSE' | 'RECONCILIATION' | 'LOCAL_REJECTION';
+493:     providerReference?: string;
+494:     providerResponse?: Record<string, unknown>;
+...
+489:   async applyProviderOutcome(params: {
+490:     match: { transactionId?: string; providerRequestId?: string; providerReference?: string };
+491:     outcome: ProviderOutcome;
+492:     source: 'WEBHOOK' | 'SYNC_RESPONSE' | 'RECONCILIATION' | 'LOCAL_REJECTION';
+493:     providerReference?: string;
+494:     providerResponse?: Record<string, unknown>;
+495:     failureReason?: string;
+496:   }): Promise<{
+497:     found: boolean;
+...
+563:             };
+564:           }
+565: 
+566:           if (decision.reverseDebit) {
+567:             await this.reverseInTx(tx, {
+568:               vendorId: txn.vendorId,
+569:               reference: txn.reference,
+570:               description: `VTU ${outcome} - ${txn.serviceType}`,
+571:               sourceType: 'VTU_REFUND',
+...
+564:           }
+565: 
+566:           if (decision.reverseDebit) {
+567:             await this.reverseInTx(tx, {
+568:               vendorId: txn.vendorId,
+569:               reference: txn.reference,
+570:               description: `VTU ${outcome} - ${txn.serviceType}`,
+571:               sourceType: 'VTU_REFUND',
+572:               sourceId: txn.reference,
+...
+568:               vendorId: txn.vendorId,
+569:               reference: txn.reference,
+570:               description: `VTU ${outcome} - ${txn.serviceType}`,
+571:               sourceType: 'VTU_REFUND',
+572:               sourceId: txn.reference,
+573:             });
+574:           }
+575: 
+576:           const now = new Date();
+...
+580:               ...info,
+581:               status: decision.to,
+582:               ...(decision.to === VtuStatus.SUCCESSFUL ? { completedAt: now } : {}),
+583:               ...(decision.reverseDebit ? { reversedAt: txn.reversedAt ?? now } : {}),
+584:               ...(params.failureReason ? { failureReason: params.failureReason.slice(0, 500) } : {}),
+585:             },
+586:           });
+587: 
+588:           if (cas.count !== 1) {
+...
+604:     throw lastError;
+605:   }
+606: 
+607:   /** Webhook payload (documented by VTU.ng) -> provider outcome -> applyProviderOutcome. */
+608:   async processVtuWebhookEvent(event: any) {
+609:     const eventType = event?.event;
+610:     const providerData = event?.data;
+611: 
+612:     if (!providerData || typeof providerData !== 'object') {
+...
+617:       'transaction.completed': 'completed',
+618:       'transaction.failed': 'failed',
+619:       'transaction.cancelled': 'cancelled',
+620:       'transaction.refunded': 'refunded',
+621:     };
+622: 
+623:     const outcome = outcomeByEvent[eventType];
+624: 
+625:     if (!outcome) {
+...
+657:   );
+658: }
+659: 
+660:     const result = await this.applyProviderOutcome({
+661:       match: { providerRequestId, providerReference },
+662:       outcome,
+663:       source: 'WEBHOOK',
+664:       providerReference,
+665:       providerResponse: this.safeProviderObject(providerData),
+...
+684:     return Object.fromEntries(Object.entries(obj).filter(([k]) => !blocked.test(k)));
+685:   }
+686: 
+687:   async reversePurchaseDebit(params: {
+688:     vendorId: string;
+689:     reference: string;
+690:     description: string;
+691:     sourceType: string;
+692:     sourceId: string;
+...
+691:     sourceType: string;
+692:     sourceId: string;
+693:   }) {
+694:     return this.prisma.$transaction((tx) => this.reverseInTx(tx, params));
+695:   }
+696: 
+697:   /** Idempotent by the unique ledger reference VTU-REV-<reference>. Must run inside a DB transaction. */
+698:   private async reverseInTx(
+699:     tx: Prisma.TransactionClient,
+...
+695:   }
+696: 
+697:   /** Idempotent by the unique ledger reference VTU-REV-<reference>. Must run inside a DB transaction. */
+698:   private async reverseInTx(
+699:     tx: Prisma.TransactionClient,
+700:     params: {
+701:       vendorId: string;
+702:       reference: string;
+703:       description: string;
+...
+714:     });
+715: 
+716:     if (existingReversal) {
+717:       return { reversed: true, duplicate: true, reversalReference };
+718:     }
+719: 
+720:     const original = await tx.ledgerTransaction.findUnique({
+721:       where: { reference: originalReference },
+722:       include: { entries: true },
+...
+786:       ],
+787:     });
+788: 
+789:     return { reversed: true, duplicate: false, amountKobo, reversalReference };
+790:   }
+791: }
+...
