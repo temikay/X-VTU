@@ -1,7 +1,7 @@
 import { Inject, Injectable, Logger, OnModuleDestroy, OnModuleInit } from '@nestjs/common';
 import { ConfigService } from '@nestjs/config';
 import { PrismaService } from '../common/prisma.service';
-import { AGGREGATOR, VtuAggregator } from '../aggregators/aggregator.types';
+import { AGGREGATOR, MELE_DATA_AGGREGATOR, VtuAggregator, DataOnlyAggregator } from '../aggregators/aggregator.types';
 import { WalletsService } from '../wallets/wallets.service';
 import { OPEN_STATUSES } from '../wallets/vtu-transaction-status';
 
@@ -23,6 +23,7 @@ export class ReconciliationService implements OnModuleInit, OnModuleDestroy {
     private readonly wallets: WalletsService,
     private readonly config: ConfigService,
     @Inject(AGGREGATOR) private readonly provider: VtuAggregator,
+    @Inject(MELE_DATA_AGGREGATOR) private readonly meleDataProvider: DataOnlyAggregator,
   ) {}
 
   private num(key: string, fallback: number): number {
@@ -97,9 +98,13 @@ export class ReconciliationService implements OnModuleInit, OnModuleDestroy {
     return;
 }
 
+    const selectedProvider = txn.providerRequestId.startsWith('MELE-')
+      ? this.meleDataProvider
+      : this.provider;
+
     let lookup;
     try {
-      lookup = await this.provider.findByRequestId(txn.providerRequestId);
+      lookup = await selectedProvider.findByRequestId(txn.providerRequestId);
     } catch (error: any) {
       await this.wallets.touchVerified(txn.id, `lookup_failed:${error?.name ?? 'error'}`);
       return;
@@ -116,7 +121,7 @@ export class ReconciliationService implements OnModuleInit, OnModuleDestroy {
       return;
     }
 
-    if (this.provider.environment === 'sandbox') {
+    if (selectedProvider.environment === 'sandbox') {
       await this.wallets.touchVerified(txn.id, 'sandbox_lookup_404');
       return;
     }

@@ -1,4 +1,4 @@
-﻿import {
+import {
   BadRequestException,
   Controller,
   Headers,
@@ -10,7 +10,7 @@
   Req,
   UnauthorizedException,
 } from '@nestjs/common';
-import { createHmac, timingSafeEqual } from 'crypto';
+import { createHash, createHmac, timingSafeEqual } from 'crypto';
 import { Request } from 'express';
 import { Prisma } from '@prisma/client';
 import { PrismaService } from '../common/prisma.service';
@@ -163,6 +163,141 @@ export class VtuWebhookController {
 
       this.logger.error(
         `VTU webhook ${eventId} failed: ${error?.message || 'Unknown error'}`,
+      );
+
+      throw error;
+    }
+  }
+  @Post('mele-webhook')
+  @HttpCode(200)
+  async receiveMeleWebhook(
+    @Req() request: RawBodyRequest<Request>,
+    @Headers('x-mele-signature') signature: string,
+  ) {
+    const secret = process.env.MELE_DATA_WEBHOOK_SECRET;
+
+    if (!secret) {
+      this.logger.error('MELE webhook secret is not configured.');
+      throw new InternalServerErrorException(
+        'MELE webhook configuration is incomplete.',
+      );
+    }
+
+    if (!request.rawBody || !signature) {
+      throw new UnauthorizedException('MELE webhook signature is missing.');
+    }
+
+    const expected = createHmac('sha512', secret)
+      .update(request.rawBody)
+      .digest();
+
+    const receivedHex = signature.trim().replace(/^sha512=/i, '');
+
+    if (!/^[a-f0-9]{128}$/i.test(receivedHex)) {
+      throw new UnauthorizedException('Invalid MELE webhook signature.');
+    }
+
+    const received = Buffer.from(receivedHex, 'hex');
+
+    if (
+      received.length !== expected.length ||
+      !timingSafeEqual(received, expected)
+    ) {
+      throw new UnauthorizedException(
+        'MELE webhook signature verification failed.',
+      );
+    }
+
+    let event: any;
+
+    try {
+      event = JSON.parse(request.rawBody.toString('utf8'));
+    } catch {
+      throw new BadRequestException('Invalid MELE webhook JSON.');
+    }
+
+    if (
+      !event ||
+      typeof event.event !== 'string' ||
+      !event.data ||
+      typeof event.data !== 'object' ||
+      typeof event.data.reference !== 'string' ||
+      typeof event.data.status !== 'string'
+    ) {
+      throw new BadRequestException('Invalid MELE webhook event structure.');
+    }
+
+    // MELE does not provide an event ID. This creates a stable
+    // deduplication key for each transaction reference and status.
+    const eventId = createHash('sha256')
+      .update(`${event.data.reference.trim()}:${event.data.status.trim().toLowerCase()}`)
+      .digest('hex');
+
+    const eventType = event.event;
+    let storedEvent;
+
+    try {
+      storedEvent = await this.prisma.paymentWebhookEvent.create({
+        data: {
+          provider: 'MELEDATA',
+          eventId,
+          eventType,
+          payload: sanitiseWebhookPayload(event) as Prisma.InputJsonValue,
+        },
+      });
+    } catch (error: any) {
+      if (error?.code !== 'P2002') {
+        throw error;
+      }
+
+      storedEvent = await this.prisma.paymentWebhookEvent.findUnique({
+        where: {
+          provider_eventId: {
+            provider: 'MELEDATA',
+            eventId,
+          },
+        },
+      });
+
+      if (!storedEvent) {
+        throw error;
+      }
+
+      if (storedEvent.processedAt) {
+        return { received: true, duplicate: true };
+      }
+    }
+
+    try {
+      const result = await this.walletsService.processMeleWebhookEvent(event);
+
+      const ignoredReason = result?.ignored
+        ? String(result.reason ?? 'ignored')
+        : null;
+
+      await this.prisma.paymentWebhookEvent.update({
+        where: { id: storedEvent.id },
+        data: {
+          processedAt: new Date(),
+          processingError: ignoredReason
+            ? `IGNORED: ${ignoredReason}`.slice(0, 1000)
+            : null,
+        },
+      });
+
+      return { received: true, processed: true };
+    } catch (error: any) {
+      await this.prisma.paymentWebhookEvent.update({
+        where: { id: storedEvent.id },
+        data: {
+          processingError: String(
+            error?.message || 'MELE webhook processing failed',
+          ).slice(0, 1000),
+        },
+      });
+
+      this.logger.error(
+        `MELE webhook ${eventId} failed: ${error?.message || 'Unknown error'}`,
       );
 
       throw error;

@@ -15,6 +15,8 @@ import { PrismaService } from '../common/prisma.service';
 
 import {
   AGGREGATOR,
+  MELE_DATA_AGGREGATOR,
+  DataOnlyAggregator,
   AggregatorService,
   NetworkCode,
   ProviderAmbiguousError,
@@ -59,6 +61,7 @@ export class PurchasesService {
     private readonly config: ConfigService,
     private readonly reconciliation: ReconciliationService,
     @Inject(AGGREGATOR) private readonly provider: VtuAggregator,
+    @Inject(MELE_DATA_AGGREGATOR) private readonly meleDataProvider: DataOnlyAggregator,
   ) {}
 
   private int(key: string, fallback: number): number {
@@ -121,7 +124,8 @@ export class PurchasesService {
 
   async listDataPlans(network: NetworkCode) {
     try {
-      const plans = await this.provider.listDataPlans(network);
+      this.meleDataProvider.assertReady();
+      const plans = await this.meleDataProvider.listDataPlans(network);
       const bps = this.int('VTU_DATA_WHOLESALE_DISCOUNT_BPS', 0);
 
       return plans.map((p) => ({
@@ -198,7 +202,7 @@ export class PurchasesService {
 
     if (dto.amountNaira < min || dto.amountNaira > max) {
       throw new BadRequestException(
-        `Electricity amount must be between ₦${min} and ₦${max}.`,
+        `Electricity amount must be between â‚¦${min} and â‚¦${max}.`,
       );
     }
 
@@ -215,7 +219,7 @@ export class PurchasesService {
       dto.amountNaira < providerMinimum
     ) {
       throw new BadRequestException(
-        `The minimum purchase amount for this meter is ₦${providerMinimum}.`,
+        `The minimum purchase amount for this meter is â‚¦${providerMinimum}.`,
       );
     }
 
@@ -374,7 +378,7 @@ export class PurchasesService {
 
     if (dto.amountNaira < min || dto.amountNaira > max) {
       throw new BadRequestException(
-        `Airtime amount must be between ₦${min} and ₦${max}.`,
+        `Airtime amount must be between â‚¦${min} and â‚¦${max}.`,
       );
     }
 
@@ -408,12 +412,16 @@ export class PurchasesService {
     idempotencyKey: string,
     dto: PurchaseDataDto,
   ) {
-    this.assertReadyOrUnavailable('data');
+    try {
+      this.meleDataProvider.assertReady();
+    } catch (error) {
+      this.throwUnavailable(error);
+    }
 
     let plans;
 
     try {
-      plans = await this.provider.listDataPlans(dto.network);
+      plans = await this.meleDataProvider.listDataPlans(dto.network);
     } catch (error) {
       this.throwUnavailable(error);
     }
@@ -438,7 +446,7 @@ export class PurchasesService {
       productCode: plan.code,
       pricing,
       call: (providerRequestId) =>
-        this.provider.purchaseData({
+        this.meleDataProvider.purchaseData({
           providerRequestId,
           network: dto.network,
           phone: dto.phone,
@@ -463,14 +471,22 @@ export class PurchasesService {
     pricing: Pricing;
     call: (providerRequestId: string) => Promise<ProviderTransaction>;
   }) {
-    this.assertReadyOrUnavailable(args.service);
+    if (args.service === 'data') {
+      try {
+        this.meleDataProvider.assertReady();
+      } catch (error) {
+        this.throwUnavailable(error);
+      }
+    } else {
+      this.assertReadyOrUnavailable(args.service);
+    }
 
     const { transaction, duplicate } =
       await this.wallets.createPurchase({
         vendorId: args.vendorId,
         reference: this.newReference(),
         idempotencyKey: args.idempotencyKey,
-        providerRequestId: randomUUID(),
+        providerRequestId: args.service === 'data' ? ('MELE-' + randomUUID()) : randomUUID(),
         serviceType: args.service,
         network: args.network,
         productCode: args.productCode,

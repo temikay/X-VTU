@@ -680,6 +680,83 @@ if (
     return { processed: true, status: result.status };
   }
 
+
+  async processMeleWebhookEvent(event: any) {
+    if (event?.event !== 'transaction.updated') {
+      return { processed: true, ignored: true, reason: 'unknown_event_type' };
+    }
+
+    const providerData = event?.data;
+
+    if (!providerData || typeof providerData !== 'object') {
+      throw new BadRequestException('MELE webhook transaction data is missing.');
+    }
+
+    const reference =
+      typeof providerData.reference === 'string'
+        ? providerData.reference.trim()
+        : '';
+
+    if (!reference.startsWith('MELE-')) {
+      this.logger.warn('MELE webhook ignored: invalid client reference.');
+      return { processed: true, ignored: true, reason: 'invalid_mele_reference' };
+    }
+
+    const providerStatus =
+      typeof providerData.status === 'string'
+        ? providerData.status.trim().toLowerCase()
+        : '';
+
+    let outcome: ProviderOutcome;
+
+    if (['delivered', 'success', 'successful', 'completed'].includes(providerStatus)) {
+      outcome = 'completed';
+    } else if (['failed', 'failure', 'rejected'].includes(providerStatus)) {
+      outcome = 'failed';
+    } else {
+      this.logger.warn(
+        `MELE webhook ignored: unrecognised status "${providerStatus}".`,
+      );
+      return { processed: true, ignored: true, reason: 'unknown_status' };
+    }
+
+    const txn = await this.prisma.vtuTransaction.findFirst({
+      where: { providerRequestId: reference },
+      select: { id: true, serviceType: true },
+    });
+
+    if (!txn) {
+      this.logger.error(`MELE webhook: no matching transaction for ${reference}.`);
+      return { processed: true, ignored: true, reason: 'unknown_transaction' };
+    }
+
+    if (String(txn.serviceType).toLowerCase() !== 'data') {
+      this.logger.error(`MELE webhook: non-data transaction rejected for ${reference}.`);
+      return { processed: true, ignored: true, reason: 'not_a_data_transaction' };
+    }
+
+    const result = await this.applyProviderOutcome({
+      match: { transactionId: txn.id },
+      outcome,
+      source: 'WEBHOOK',
+      providerReference: reference,
+      providerResponse: this.safeProviderObject(providerData),
+    });
+
+    if (!result.found) {
+      return { processed: true, ignored: true, reason: 'unknown_transaction' };
+    }
+
+    if (result.action === 'conflict') {
+      return {
+        processed: true,
+        ignored: true,
+        reason: `conflict: ${result.conflict}`,
+      };
+    }
+
+    return { processed: true, status: result.status };
+  }
   private safeProviderObject(obj: Record<string, unknown>): Record<string, unknown> {
     const blocked = /token|pin|code|secret|password|authorization/i;
     return Object.fromEntries(Object.entries(obj).filter(([k]) => !blocked.test(k)));

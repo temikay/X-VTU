@@ -93,6 +93,14 @@ export interface ProviderTransaction {
 export type LookupResult =
   | { kind: 'found'; transaction: ProviderTransaction }
   | { kind: 'not_found' };
+export interface DataOnlyAggregator {
+  readonly name: string;
+  readonly environment: 'sandbox' | 'live';
+  assertReady(): void;
+  listDataPlans(network: NetworkCode): Promise<DataPlan[]>;
+  purchaseData(req: DataPurchaseRequest): Promise<ProviderTransaction>;
+  findByRequestId(providerRequestId: string): Promise<LookupResult>;
+}
 
 export interface VtuAggregator {
   readonly name: string;
@@ -128,6 +136,7 @@ export interface VtuAggregator {
 }
 
 export const AGGREGATOR = Symbol('VTU_AGGREGATOR');
+export const MELE_DATA_AGGREGATOR = Symbol('MELE_DATA_AGGREGATOR');
 
 export class ProviderConfigError extends Error {
   constructor(message: string) {
