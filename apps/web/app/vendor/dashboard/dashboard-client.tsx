@@ -5,6 +5,7 @@ import Link from 'next/link';
 import { useRouter } from 'next/navigation';
 import VendorShell from '../_components/vendor-shell';
 import Icon, { IconName } from '../_components/icons';
+import InstallBanner from '../../pwa/install-banner';
 import { useWalletVisibility } from '../_components/use-wallet-visibility';
 import { naira, readError, timeAgo, toneOf } from '../_components/vtu-utils';
 
@@ -199,6 +200,8 @@ export default function VendorDashboard() {
           <span className="xv-svc soon" aria-disabled="true"><span className="ico gray"><Icon name="more" /></span>More soon</span>
         </div>
       </section>
+
+      <InstallBanner />
 
       {error && (
         <div className="xv-alert failed">

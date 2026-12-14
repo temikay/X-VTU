@@ -1,4 +1,5 @@
 import Icon from './vendor/_components/icons';
+import InstallBanner from './pwa/install-banner';
 
 const FEATURES = [
   { icon: 'airtime', tone: 'sky', title: 'Airtime & data', text: 'Sell airtime and data bundles on all major networks in seconds.' },
@@ -37,6 +38,8 @@ export default function Home() {
           </div>
         ))}
       </section>
+
+      <div className="lp-install"><InstallBanner /></div>
 
       <footer className="lp-foot">© {new Date().getFullYear()} X-VTU. All rights reserved.</footer>
     </main>
