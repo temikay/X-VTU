@@ -1,4 +1,4 @@
-'use client';
+﻿'use client';
 
 import '@fontsource/inter/400.css';
 import '@fontsource/inter/500.css';
@@ -30,6 +30,7 @@ const NAV: NavItem[] = [
 export default function VendorShell({ title, children }: { title: string; children: ReactNode }) {
   const router = useRouter();
   const pathname = usePathname();
+  const [businessName, setBusinessName] = useState('');
   const [name, setName] = useState('');
   const [balance, setBalance] = useState<number | null>(null);
   const [loggingOut, setLoggingOut] = useState(false);
@@ -54,9 +55,16 @@ export default function VendorShell({ title, children }: { title: string; childr
         }
         return r.ok ? r.json() : null;
       })
-      .then((p) => p && setName(((p.fullName ?? '') as string).trim()))
+      .then((p) => {
+        if (!p) return;
+
+        const biz = ((p.businessName ?? '') as string).trim();
+        const fullName = ((p.user?.fullName ?? '') as string).trim();
+        setBusinessName(biz);
+        setName(fullName);
+      })
       .catch(() => undefined);
-  }, [router]);
+    }, [router]);
 
   // Keep the balance fresh: on every page change, when the tab regains focus, and on demand.
   useEffect(() => {
@@ -114,7 +122,10 @@ export default function VendorShell({ title, children }: { title: string; childr
     else router.push('/vendor/dashboard');
   }
 
-  const firstName = name.split(/\s+/)[0] || 'Vendor';
+  const firstName = name.split(' ')[0] || '';
+  const firstInitial = firstName.charAt(0).toUpperCase();
+  const displayName = businessName || firstName || 'Vendor';
+  const avatarInitial = displayName.charAt(0).toUpperCase();
   const isHome = pathname === '/vendor/dashboard';
   const isActive = (href: string) => pathname === href || pathname.startsWith(`${href}/`);
   const primaryMobileNav = NAV.filter((item) =>
@@ -147,9 +158,9 @@ export default function VendorShell({ title, children }: { title: string; childr
           ))}
         </nav>
         <div className="xv-side-foot">
-          <div className="xv-avatar">{firstName.charAt(0).toUpperCase()}</div>
+          <div className="xv-avatar">{avatarInitial}</div>
           <div style={{ minWidth: 0 }}>
-            <strong>{name || 'Vendor'}</strong>
+            <strong>{displayName}</strong>
             <span>{balanceText}</span>
           </div>
         </div>
@@ -165,7 +176,7 @@ export default function VendorShell({ title, children }: { title: string; childr
 
           {isHome ? (
             <div className="xv-greet">
-              <span className="xv-avatar-sm">{firstName.charAt(0).toUpperCase()}</span>
+              <span className="xv-avatar-sm">{firstInitial}</span>
               <h1>Hi, {firstName}</h1>
             </div>
           ) : (
