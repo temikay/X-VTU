@@ -19,6 +19,9 @@ export const metadata: Metadata = {
     icon: [{ url: '/icons/icon-192.png', sizes: '192x192', type: 'image/png' }],
     apple: [{ url: '/icons/apple-touch-icon.png', sizes: '180x180', type: 'image/png' }],
   },
+  verification: {
+    google: 'VZZ0bv99Jq3PKMevMpNfb4oyaLEVzCKs_681HESD8OY',
+  },
 };
 
 export const viewport: Viewport = {
