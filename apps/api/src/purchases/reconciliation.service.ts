@@ -102,6 +102,16 @@ export class ReconciliationService implements OnModuleInit, OnModuleDestroy {
       ? this.meleDataProvider
       : this.provider;
 
+    // Sandbox lookups always answer 404, so polling can never resolve anything: skip the call.
+    // Set VTU_RECONCILE_IN_SANDBOX=true to force it (not useful with the VTU.ng sandbox).
+    if (
+      selectedProvider.environment === 'sandbox' &&
+      this.config.get<string>('VTU_RECONCILE_IN_SANDBOX') !== 'true'
+    ) {
+      await this.wallets.touchVerified(txn.id);
+      return;
+    }
+
     let lookup;
     try {
       lookup = await selectedProvider.findByRequestId(txn.providerRequestId);

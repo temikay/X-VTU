@@ -1,6 +1,12 @@
-// Usage: node scripts/dev-send-vtu-webhook.cjs <XV-reference> <completed|failed|refunded> --yes-this-is-dev
-// Sends a correctly SIGNED test event to your own local API for a SANDBOX transaction.
-// Use it to prove the handler works for a transaction VTU.ng never delivered a webhook for.
+// Resolve a SANDBOX transaction by sending a correctly SIGNED test event to an X-VTU API.
+//
+// Usage:
+//   node scripts/dev-send-vtu-webhook.cjs <reference | providerRequestId | id> <completed|failed|refunded> --yes-this-is-dev [--sandbox-no-ref]
+//
+// Targets your LOCAL api by default. To fix a transaction on Render, set these for this one command:
+//   DATABASE_URL   Render "External Database URL" (add ?sslmode=require if missing)
+//   VTU_WEBHOOK_SECRET   the same value as in Render's environment
+//   WEBHOOK_URL    https://<your-service>.onrender.com/api/vtu/webhook
 const fs = require('fs');
 const path = require('path');
 const crypto = require('crypto');
@@ -15,19 +21,29 @@ if (fs.existsSync(envPath)) {
 
 const { PrismaClient } = require('@prisma/client');
 const prisma = new PrismaClient();
-const [reference, outcome, flag] = process.argv.slice(2);
+const args = process.argv.slice(2);
+const [lookup, outcome] = args;
+const flags = new Set(args.slice(2));
 
 async function main() {
-  if (flag !== '--yes-this-is-dev') throw new Error('Add --yes-this-is-dev (development databases only).');
-  if (process.env.NODE_ENV === 'production') throw new Error('Refusing: NODE_ENV is production.');
+  if (!flags.has('--yes-this-is-dev')) throw new Error('Add --yes-this-is-dev (sandbox transactions only).');
   if (!['completed', 'failed', 'refunded'].includes(outcome)) throw new Error('Outcome must be completed, failed or refunded.');
+  if (!lookup) throw new Error('Give a reference, providerRequestId or id.');
   const secret = process.env.VTU_WEBHOOK_SECRET;
-  if (!secret) throw new Error('VTU_WEBHOOK_SECRET is not set in .env.');
+  if (!secret) throw new Error('VTU_WEBHOOK_SECRET is not set.');
 
-  const tx = await prisma.vtuTransaction.findUnique({ where: { reference } });
-  if (!tx) throw new Error('No transaction with that reference.');
-  if (!tx.providerReference || !tx.providerReference.startsWith('SBX')) {
-    throw new Error('Refusing: this is not a sandbox transaction (provider reference does not start with SBX).');
+  const tx = await prisma.vtuTransaction.findFirst({
+    where: { OR: [{ reference: lookup }, { providerRequestId: lookup }, { id: lookup }] },
+  });
+  if (!tx) throw new Error('No transaction matches that value in this database.');
+
+  const sandboxRef = tx.providerReference && tx.providerReference.startsWith('SBX');
+  if (!sandboxRef && !(flags.has('--sandbox-no-ref') && !tx.providerReference)) {
+    throw new Error(
+      tx.providerReference
+        ? 'Refusing: provider reference does not start with SBX, so this is not a sandbox transaction.'
+        : 'This transaction has no provider reference yet. If you are SURE it is a sandbox transaction, add --sandbox-no-ref.',
+    );
   }
 
   const body = JSON.stringify({
@@ -37,20 +53,22 @@ async function main() {
     data: {
       object: 'transaction',
       id: crypto.randomUUID(),
-      reference: tx.providerReference,
+      reference: tx.providerReference || undefined,
       idempotency_key: tx.providerRequestId,
       type: 'bill_payment',
       status: outcome,
     },
   });
   const signature = 'sha256=' + crypto.createHmac('sha256', secret).update(body).digest('hex');
-  const url = `http://localhost:${process.env.API_PORT || 4000}/api/vtu/webhook`;
+  const url = process.env.WEBHOOK_URL || `http://localhost:${process.env.API_PORT || 4000}/api/vtu/webhook`;
 
+  console.log(`Transaction ${tx.reference}  (${tx.serviceType}, ${tx.recipient})`);
   console.log(`Before: ${tx.status}`);
+  console.log(`Sending ${outcome} to ${url}`);
   const res = await fetch(url, { method: 'POST', headers: { 'content-type': 'application/json', 'x-vtu-signature-256': signature }, body });
   console.log(`Server answered HTTP ${res.status}: ${await res.text()}`);
 
-  const after = await prisma.vtuTransaction.findUnique({ where: { reference } });
+  const after = await prisma.vtuTransaction.findUnique({ where: { id: tx.id } });
   console.log(`After:  ${after.status}${after.reversedAt ? '  (wallet reversed ' + after.reversedAt.toISOString() + ')' : ''}`);
 }
 

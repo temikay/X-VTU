@@ -1,0 +1,31 @@
+/* X-VTU "Logo Blue" theme. Loaded AFTER theme.css and opay-theme.css.
+   To go back to green: remove the two './theme-blue.css' imports. */
+:root{--g:#1537f2;--g2:#0f2bd0;--gink:#0a1fa8;--gtint:#e9edff;--navy:#0a1450;--orange:#ff7a00;--amber:#ffb400}
+.xv-app.xv-app{--brand:#1537f2;--brand-2:#0f2bd0;--brand-ink:#0a1fa8;--brand-tint:#e9edff}
+
+/* focus rings, notices */
+.field input:focus,.password-field:focus-within,.xv-app .xv-input:focus,.xv-app .xv-amount:focus-within{box-shadow:0 0 0 3px rgba(21,55,242,.16)}
+.notice{background:#e9edff;border-color:#c9d3ff;color:#0a1fa8}
+.step{background:#e9edff;color:#0a1fa8}
+.xv-app .xv-avatar{background:linear-gradient(135deg,#3a57ff,#0f2bd0)}
+
+/* landing page */
+.lp-hero{background:radial-gradient(120% 90% at 85% 0%,#2f52ff 0%,rgba(47,82,255,0) 60%),linear-gradient(160deg,#1537f2 0%,#0a22d6 55%,#06139a 100%)}
+.lp-brand{display:flex;align-items:center;gap:0;font-size:22px}
+.lp-brand img{width:40px;height:40px;border-radius:11px;margin-right:10px;box-shadow:0 0 0 2px rgba(255,255,255,.28)}
+.lp-brand span{opacity:1;color:var(--amber)}
+.lp-tag{color:#ffc766}
+.lp-btn.solid{background:linear-gradient(135deg,#ff7a00 0%,#ffb400 100%);color:var(--navy);box-shadow:0 8px 22px rgba(255,122,0,.35)}
+.lp-btn.ghost{background:rgba(255,255,255,.14);box-shadow:inset 0 0 0 1.5px rgba(255,255,255,.35)}
+.lp-ico.sky{background:#e9edff;color:#1537f2}.lp-ico.gold{background:#fff1da;color:#ff7a00}.lp-ico.mint{background:#e1f6ec;color:#00a86b}.lp-ico.violet{background:#f0e9ff;color:#7c4dff}
+.lp-card h3{color:var(--navy)}
+
+/* app: home band, add-money accent, nav */
+.xv-app .xv-addmoney{background:linear-gradient(135deg,#ff7a00,#ffb400);color:var(--navy);font-weight:700}
+.xv-app .xv-brand{color:var(--gink)}
+.xv-app .xv-brand span{color:var(--orange)}
+
+/* admin */
+.admin-sidebar{background:var(--navy)}
+.sidebar-label{color:#8f9be0}.sidebar-link{color:#c3cbf5}.sidebar-account span{color:#8f9be0}
+.sidebar-link:hover,.sidebar-link.active,.sidebar-logout:hover{background:rgba(21,55,242,.4);color:#fff}

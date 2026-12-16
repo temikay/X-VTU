@@ -6,6 +6,7 @@ import '@fontsource/inter/600.css';
 import '@fontsource/inter/700.css';
 import './style.css';
 import './theme.css';
+import './theme-blue.css';
 import PwaRegister from './pwa/pwa-register';
 
 export const metadata: Metadata = {
@@ -24,7 +25,7 @@ export const viewport: Viewport = {
   width: 'device-width',
   initialScale: 1,
   viewportFit: 'cover',
-  themeColor: '#00b877',
+  themeColor: '#1537f2',
 };
 
 export default function RootLayout({ children }: { children: ReactNode }) {

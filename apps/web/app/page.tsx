@@ -13,7 +13,7 @@ export default function Home() {
     <main className="lp">
       <section className="lp-hero">
         <div className="lp-inner">
-          <div className="lp-brand">X-VTU<span>.</span></div>
+          <div className="lp-brand"><img src="/icons/icon-192.png" alt="" />X-VTU<span>.</span></div>
           <p className="lp-tag">Your Business. Your Customers. Your Network.</p>
           <h1>Grow your VTU business with confidence.</h1>
           <p className="lp-sub">
